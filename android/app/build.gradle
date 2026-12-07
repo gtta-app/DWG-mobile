@@ -1,0 +1,41 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'hu.cadnezo.app'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'hu.cadnezo.app'
+        minSdk 24
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+    }
+    signingConfigs {
+        release {
+            storeFile file('../keystore/cadnezo.jks')
+            storePassword 'cadnezo123'
+            keyAlias 'cadnezo'
+            keyPassword 'cadnezo123'
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    sourceSets {
+        main { assets.srcDirs = [layout.buildDirectory.dir('webassets').get().asFile] }
+    }
+    androidResources { noCompress 'wasm' }
+}
+
+def syncWeb = tasks.register('syncWeb', Sync) {
+    from rootProject.file('../web')
+    into layout.buildDirectory.dir('webassets/www')
+}
+preBuild.dependsOn syncWeb

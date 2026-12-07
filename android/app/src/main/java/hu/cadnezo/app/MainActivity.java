@@ -1,0 +1,373 @@
+package hu.cadnezo.app;
+
+import android.annotation.SuppressLint;
+import android.app.Activity;
+import android.content.ContentResolver;
+import android.content.Intent;
+import android.content.res.AssetManager;
+import android.database.Cursor;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.OpenableColumns;
+import android.util.Base64;
+import android.view.View;
+import android.webkit.ConsoleMessage;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.HashMap;
+import java.util.Map;
+
+public class MainActivity extends Activity {
+    private static final String HOST = "appassets.androidplatform.net";
+    private static final String BASE = "https://" + HOST + "/";
+    private static final int REQ_OPEN = 1;
+    private static final int REQ_SAVE = 2;
+
+    private WebView web;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private boolean pageReady = false;
+    private Uri pendingOpen = null;
+
+    private final Map<String, Uri> fileTokens = new HashMap<>();
+    private int tokenCounter = 0;
+    private Uri currentUri = null;
+    private boolean currentWritable = false;
+
+    private ByteArrayOutputStream saveBuffer = null;
+    private byte[] pendingSaveBytes = null;
+    private String pendingSaveName = null;
+    private String pendingSaveMime = null;
+    private String pendingSaveFormat = null;
+
+    @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        web = new WebView(this);
+        web.setBackgroundColor(Color.rgb(0x15, 0x18, 0x1c));
+        setContentView(web);
+
+        WebSettings ws = web.getSettings();
+        ws.setJavaScriptEnabled(true);
+        ws.setDomStorageEnabled(true);
+        ws.setAllowFileAccess(false);
+        ws.setAllowContentAccess(false);
+        ws.setSupportZoom(false);
+        ws.setBuiltInZoomControls(false);
+        ws.setMediaPlaybackRequiresUserGesture(true);
+        ws.setTextZoom(100);
+
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                return serve(request.getUrl());
+            }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri u = request.getUrl();
+                if (HOST.equals(u.getHost())) return false;
+                try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Exception ignored) { }
+                return true;
+            }
+        });
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage m) {
+                android.util.Log.d("CadNezo", m.message() + " (" + m.sourceId() + ":" + m.lineNumber() + ")");
+                return true;
+            }
+        });
+        web.addJavascriptInterface(new Bridge(), "AndroidBridge");
+        web.loadUrl(BASE + "www/index.html");
+        handleIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        handleIntent(intent);
+    }
+
+    private void handleIntent(Intent intent) {
+        if (intent == null) return;
+        Uri uri = null;
+        if (Intent.ACTION_VIEW.equals(intent.getAction())) uri = intent.getData();
+        else if (Intent.ACTION_SEND.equals(intent.getAction())) uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+        if (uri == null) return;
+        if (pageReady) deliverOpened(uri, false);
+        else pendingOpen = uri;
+    }
+
+    // ------------------------------------------------------------ helyi kiszolgálás
+    private WebResourceResponse serve(Uri url) {
+        if (!HOST.equals(url.getHost())) return null;
+        String path = url.getPath();
+        if (path == null) return null;
+        try {
+            if (path.startsWith("/__file/")) {
+                String token = Uri.decode(path.substring("/__file/".length()));
+                Uri uri = fileTokens.remove(token);
+                if (uri == null) return error(404);
+                InputStream in = getContentResolver().openInputStream(uri);
+                if (in == null) return error(404);
+                WebResourceResponse r = new WebResourceResponse("application/octet-stream", null, in);
+                r.setResponseHeaders(noCache());
+                return r;
+            }
+            String asset = path.startsWith("/") ? path.substring(1) : path;
+            if (asset.isEmpty()) asset = "www/index.html";
+            AssetManager am = getAssets();
+            InputStream in = am.open(asset, AssetManager.ACCESS_STREAMING);
+            WebResourceResponse r = new WebResourceResponse(mime(asset), mime(asset).startsWith("text/") || asset.endsWith(".js") ? "utf-8" : null, in);
+            Map<String, String> h = noCache();
+            h.put("Access-Control-Allow-Origin", "*");
+            r.setResponseHeaders(h);
+            return r;
+        } catch (IOException e) {
+            return error(404);
+        }
+    }
+
+    private static Map<String, String> noCache() {
+        Map<String, String> h = new HashMap<>();
+        h.put("Cache-Control", "no-cache");
+        return h;
+    }
+
+    private static WebResourceResponse error(int code) {
+        WebResourceResponse r = new WebResourceResponse("text/plain", "utf-8", new java.io.ByteArrayInputStream(new byte[0]));
+        r.setStatusCodeAndReasonPhrase(code, code == 404 ? "Not Found" : "Error");
+        return r;
+    }
+
+    private static String mime(String p) {
+        String l = p.toLowerCase();
+        if (l.endsWith(".html")) return "text/html";
+        if (l.endsWith(".js") || l.endsWith(".mjs")) return "text/javascript";
+        if (l.endsWith(".css")) return "text/css";
+        if (l.endsWith(".wasm")) return "application/wasm";
+        if (l.endsWith(".svg")) return "image/svg+xml";
+        if (l.endsWith(".png")) return "image/png";
+        if (l.endsWith(".json")) return "application/json";
+        return "application/octet-stream";
+    }
+
+    // ------------------------------------------------------------ fájlok
+    private String displayName(Uri uri) {
+        String name = null;
+        try (Cursor c = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) name = c.getString(0);
+        } catch (Exception ignored) { }
+        if (name == null) name = uri.getLastPathSegment();
+        if (name == null) name = "rajz";
+        int slash = name.lastIndexOf('/');
+        if (slash >= 0) name = name.substring(slash + 1);
+        return name;
+    }
+
+    private void deliverOpened(Uri uri, boolean fromPicker) {
+        boolean writable = false;
+        if (fromPicker) {
+            try {
+                getContentResolver().takePersistableUriPermission(uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                writable = true;
+            } catch (Exception e) {
+                try {
+                    getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                } catch (Exception ignored) { }
+            }
+        }
+        currentUri = uri;
+        currentWritable = writable;
+        String token = "f" + (++tokenCounter);
+        fileTokens.put(token, uri);
+        String name = displayName(uri);
+        js("window.__native.onFileOpened(" + q(token) + "," + q(name) + "," + writable + ")");
+    }
+
+    private void js(String code) {
+        ui.post(() -> web.evaluateJavascript(code, null));
+    }
+
+    private static String q(String s) {
+        StringBuilder b = new StringBuilder("\"");
+        for (char c : s.toCharArray()) {
+            switch (c) {
+                case '"': b.append("\\\""); break;
+                case '\\': b.append("\\\\"); break;
+                case '\n': b.append("\\n"); break;
+                case '\r': b.append("\\r"); break;
+                case '<': b.append("\\u003c"); break;
+                default:
+                    if (c < 0x20 || c == 0x2028 || c == 0x2029) b.append(String.format("\\u%04x", (int) c));
+                    else b.append(c);
+            }
+        }
+        return b.append('"').toString();
+    }
+
+    private void writeTo(Uri uri, byte[] data) throws IOException {
+        ContentResolver cr = getContentResolver();
+        OutputStream os;
+        try {
+            os = cr.openOutputStream(uri, "wt");
+        } catch (Exception e) {
+            os = cr.openOutputStream(uri, "w");
+        }
+        if (os == null) throw new IOException("Nem írható célhely");
+        try (OutputStream o = os) {
+            o.write(data);
+            o.flush();
+        }
+    }
+
+    private void saved(boolean ok, String name, String msg) {
+        js("window.__native.onSaved(" + ok + "," + q(name == null ? "" : name) + "," + q(msg == null ? "" : msg) + ")");
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_OPEN) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) deliverOpened(data.getData(), true);
+        } else if (requestCode == REQ_SAVE) {
+            byte[] bytes = pendingSaveBytes;
+            pendingSaveBytes = null;
+            if (resultCode != RESULT_OK || data == null || data.getData() == null || bytes == null) {
+                saved(false, null, "cancel");
+                return;
+            }
+            Uri uri = data.getData();
+            new Thread(() -> {
+                try {
+                    writeTo(uri, bytes);
+                    try {
+                        getContentResolver().takePersistableUriPermission(uri,
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                    } catch (Exception ignored) { }
+                    currentUri = uri;
+                    currentWritable = true;
+                    saved(true, displayName(uri), null);
+                } catch (Exception e) {
+                    saved(false, null, e.getMessage());
+                }
+            }).start();
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override
+    public void onBackPressed() {
+        web.evaluateJavascript("(window.__native && window.__native.onBack) ? window.__native.onBack() : false", value -> {
+            if (!"true".equals(value)) MainActivity.super.onBackPressed();
+        });
+    }
+
+    // ------------------------------------------------------------ JS híd
+    private class Bridge {
+        @JavascriptInterface
+        public void ready() {
+            ui.post(() -> {
+                pageReady = true;
+                if (pendingOpen != null) {
+                    Uri u = pendingOpen;
+                    pendingOpen = null;
+                    deliverOpened(u, false);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void openFile() {
+            ui.post(() -> {
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("*/*");
+                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                try {
+                    startActivityForResult(i, REQ_OPEN);
+                } catch (Exception e) {
+                    js("window.__native.onSaved(false,'','Nem található fájlkezelő')");
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void saveBegin() {
+            saveBuffer = new ByteArrayOutputStream(1 << 20);
+        }
+
+        @JavascriptInterface
+        public void saveChunk(String b64) {
+            if (saveBuffer == null) saveBuffer = new ByteArrayOutputStream(1 << 20);
+            byte[] b = Base64.decode(b64, Base64.DEFAULT);
+            saveBuffer.write(b, 0, b.length);
+        }
+
+        @JavascriptInterface
+        public void saveCommit(String mode, String name, String mime) {
+            final byte[] bytes = saveBuffer == null ? new byte[0] : saveBuffer.toByteArray();
+            saveBuffer = null;
+            if ("overwrite".equals(mode) && currentUri != null && currentWritable) {
+                final Uri uri = currentUri;
+                new Thread(() -> {
+                    try {
+                        writeTo(uri, bytes);
+                        saved(true, displayName(uri), null);
+                    } catch (Exception e) {
+                        // ha nem írható, kérjünk új helyet
+                        ui.post(() -> launchCreate(bytes, name, mime));
+                    }
+                }).start();
+                return;
+            }
+            ui.post(() -> launchCreate(bytes, name, mime));
+        }
+
+        @JavascriptInterface
+        public void setDirty(boolean dirty) { }
+
+        @JavascriptInterface
+        public void exitApp() {
+            ui.post(MainActivity.this::finish);
+        }
+    }
+
+    private void launchCreate(byte[] bytes, String name, String mime) {
+        pendingSaveBytes = bytes;
+        pendingSaveName = name;
+        pendingSaveMime = mime;
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("application/octet-stream");
+        i.putExtra(Intent.EXTRA_TITLE, name);
+        try {
+            startActivityForResult(i, REQ_SAVE);
+        } catch (Exception e) {
+            pendingSaveBytes = null;
+            saved(false, null, "Nem található fájlkezelő a mentéshez");
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (web != null) web.destroy();
+        super.onDestroy();
+    }
+}

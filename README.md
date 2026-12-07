@@ -1,0 +1,24 @@
+# CAD Néző – DWG/DXF néző és szerkesztő Androidra
+
+Telepítés: `CadNezo-1.0.apk` (Android 7.0+). A telefonon engedélyezni kell az „ismeretlen forrásból” telepítést.
+
+## Funkciók
+- Megnyitás: DXF (ASCII, bináris, R12–2018), DWG (R13–2018; tartalék olvasó: LibreDWG). Fájlkezelőből „Megnyitás ezzel…” is működik.
+- Megjelenítés: vonal, vonallánc, kör, ív, ellipszis, spline, szöveg/MTEXT (ékezetekkel, ANSI_1250 is), blokkok attribútumokkal, sraffozás, méretezés, pont.
+- Navigáció: csippentős nagyítás, húzás, teljes nézet, szövegkeresés (pl. hrsz).
+- Mérés: távolság, terület/kerület, elem adatai (hossz, terület).
+- Szerkesztés: kijelölés (koppintás, ablak), mozgatás, másolás, forgatás, törlés, csúcspont húzás, réteg/szín csere, szöveg és blokkattribútum szerkesztés, visszavonás/újra.
+- Rajzolás: vonal, vonallánc, téglalap, kör, 3 pontos ív, szöveg, pont – tárgyraszterrel, ortho móddal, koordináta-bevitellel (`x,y`, `@dx,dy`, `@táv<szög`).
+- Rétegek: be/ki, izolálás, szín, aktuális réteg, új réteg.
+- Mentés: DXF (veszteségmentes – az eredeti fájl minden adata megmarad) vagy DWG (2000–2018).
+
+## Felépítés
+- `web/` – az alkalmazás (JS): `dxf.js` (olvasás/írás), `model.js` (geometria), `render.js` (Canvas), `edit.js` (szerkesztés), `app.js` (UI), `worker.js` (DWG↔DXF).
+- `android/` – natív héj (Java, WebView, fájlkezelés). Build: `cd android && ./gradlew assembleRelease`.
+- Könyvtárak: acad-ts (MIT) DWG olvasás/írás; LibreDWG WebAssembly (GPL-3.0) tartalék DWG olvasó.
+- Aláíró kulcs: `android/keystore/cadnezo.jks` (jelszó: cadnezo123) – őrizd meg, a frissítésekhez ugyanez kell.
+
+## Korlátok
+- Csak a modelltér jelenik meg (papírtér-elrendezések nem); 3D testek, képek, OLE tartalma nem látszik, de mentéskor megmarad.
+- Vonaltípusok (szaggatott) és vonalvastagságok nem jelennek meg.
+- DWG mentés DXF-ből átalakítással készül; összetett objektumok egyszerűsödhetnek – a DXF mentés a biztos.
