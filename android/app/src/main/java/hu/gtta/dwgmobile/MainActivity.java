@@ -35,6 +35,9 @@ public class MainActivity extends Activity {
     private static final String BASE = "https://" + HOST + "/";
     private static final int REQ_OPEN = 1;
     private static final int REQ_SAVE = 2;
+    private static final int REQ_INSTALL_PERM = 3;
+    private static final String LEGACY_PACKAGE = "hu.cadnezo.app";
+    private java.io.File pendingInstall = null;
 
     private WebView web;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -289,6 +292,101 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ---------------- frissítés telepítése az alkalmazáson belül ----------------
+    private boolean canInstall() {
+        return android.os.Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls();
+    }
+
+    private void updateDone(boolean ok, String msg) {
+        js("window.__native.onUpdateDone && window.__native.onUpdateDone(" + ok + "," + q(msg == null ? "" : msg) + ")");
+    }
+
+    private void launchInstall(java.io.File f) {
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(ShareProvider.uriFor(f), "application/vnd.android.package-archive");
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(i);
+            updateDone(true, "");
+        } catch (Exception e) {
+            updateDone(false, "A telepítő nem indítható: " + e.getMessage());
+        }
+    }
+
+    private void downloadUpdate(String url) {
+        new Thread(() -> {
+            java.io.File dir = new java.io.File(getCacheDir(), "share");
+            java.io.File f = new java.io.File(dir, "dwg-mobile-update.apk");
+            try {
+                if (!dir.exists() && !dir.mkdirs()) throw new IOException("Nem hozható létre: " + dir);
+                java.net.HttpURLConnection c = null;
+                String u = url;
+                // átirányítások követése (github.com → raw.githubusercontent.com)
+                for (int hop = 0; hop < 6; hop++) {
+                    c = (java.net.HttpURLConnection) new java.net.URL(u).openConnection();
+                    c.setInstanceFollowRedirects(false);
+                    c.setConnectTimeout(20000);
+                    c.setReadTimeout(30000);
+                    int code = c.getResponseCode();
+                    if (code >= 300 && code < 400 && c.getHeaderField("Location") != null) {
+                        u = new java.net.URL(new java.net.URL(u), c.getHeaderField("Location")).toString();
+                        if (!u.startsWith("https://")) throw new IOException("Nem biztonságos átirányítás");
+                        c.disconnect();
+                        continue;
+                    }
+                    if (code != 200) throw new IOException("HTTP " + code);
+                    break;
+                }
+                long total = c.getContentLengthLong();
+                long done = 0;
+                int lastPct = -1;
+                try (InputStream in = c.getInputStream(); java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                        done += n;
+                        int pct = total > 0 ? (int) (done * 100 / total) : -1;
+                        if (pct != lastPct) {
+                            lastPct = pct;
+                            final String m = pct >= 0 ? pct + "%" : (done / 1024) + " kB";
+                            ui.post(() -> js("window.__native.onUpdateProgress && window.__native.onUpdateProgress(" + q(m) + ")"));
+                        }
+                    }
+                } finally {
+                    c.disconnect();
+                }
+                // ellenőrzés: ugyanaz az alkalmazás, újabb verzió
+                android.content.pm.PackageManager pm = getPackageManager();
+                android.content.pm.PackageInfo np = pm.getPackageArchiveInfo(f.getPath(), 0);
+                if (np == null) throw new IOException("A letöltött fájl nem érvényes telepítőcsomag.");
+                if (!getPackageName().equals(np.packageName)) throw new IOException("A letöltött csomag nem ehhez az alkalmazáshoz tartozik.");
+                android.content.pm.PackageInfo cur = pm.getPackageInfo(getPackageName(), 0);
+                long nc = android.os.Build.VERSION.SDK_INT >= 28 ? np.getLongVersionCode() : np.versionCode;
+                long cc = android.os.Build.VERSION.SDK_INT >= 28 ? cur.getLongVersionCode() : cur.versionCode;
+                if (nc <= cc) throw new IOException("A letöltött verzió nem újabb a telepítettnél.");
+                ui.post(() -> {
+                    if (canInstall()) {
+                        launchInstall(f);
+                    } else {
+                        pendingInstall = f;
+                        js("window.__native.onUpdateProgress && window.__native.onUpdateProgress('engedély')");
+                        try {
+                            startActivityForResult(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:" + getPackageName())), REQ_INSTALL_PERM);
+                        } catch (Exception e) {
+                            pendingInstall = null;
+                            updateDone(false, "Engedélyezd a Beállítások → Alkalmazások → DWG Mobile → Ismeretlen alkalmazások telepítése opciót.");
+                        }
+                    }
+                });
+            } catch (Exception e) {
+                final String m = String.valueOf(e.getMessage());
+                ui.post(() -> updateDone(false, m));
+            }
+        }).start();
+    }
+
     private void saved(boolean ok, String name, String msg) {
         js("window.__native.onSaved(" + ok + "," + q(name == null ? "" : name) + "," + q(msg == null ? "" : msg) + ")");
     }
@@ -296,6 +394,15 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_INSTALL_PERM) {
+            java.io.File f = pendingInstall;
+            pendingInstall = null;
+            if (f != null) {
+                if (canInstall()) launchInstall(f);
+                else updateDone(false, "Az alkalmazás nem kapott engedélyt a frissítés telepítéséhez.");
+            }
+            return;
+        }
         if (requestCode == REQ_OPEN) {
             if (resultCode == RESULT_OK && data != null && data.getData() != null) deliverOpened(data.getData(), true);
         } else if (requestCode == REQ_SAVE) {
@@ -446,6 +553,31 @@ public class MainActivity extends Activity {
                 } catch (Exception e) {
                     js("window.__native.onSaved(false,'','Nem nyitható meg: " + "' + " + q(url) + ")");
                 }
+            });
+        }
+
+        @JavascriptInterface
+        public void installUpdate(String url) {
+            if (url == null || !url.startsWith("https://")) { ui.post(() -> updateDone(false, "Érvénytelen letöltési cím")); return; }
+            downloadUpdate(url);
+        }
+
+        @JavascriptInterface
+        public boolean legacyInstalled() {
+            try {
+                getPackageManager().getPackageInfo(LEGACY_PACKAGE, 0);
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public void uninstallLegacy() {
+            ui.post(() -> {
+                try {
+                    startActivity(new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + LEGACY_PACKAGE)));
+                } catch (Exception ignored) { }
             });
         }
 

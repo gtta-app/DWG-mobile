@@ -39,6 +39,7 @@ public class ShareProvider extends ContentProvider {
         String n = uri.getLastPathSegment();
         if (n != null && n.toLowerCase().endsWith(".kml")) return "application/vnd.google-earth.kml+xml";
         if (n != null && n.toLowerCase().endsWith(".dxf")) return "application/dxf";
+        if (n != null && n.toLowerCase().endsWith(".apk")) return "application/vnd.android.package-archive";
         return "application/octet-stream";
     }
 
