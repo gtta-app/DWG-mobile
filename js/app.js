@@ -1711,14 +1711,41 @@ async function checkUpdate(silent) {
     const newer = (info.versionCode && cur.code) ? info.versionCode > cur.code : cmpVer(info.version, cur.name) > 0;
     if (!newer) { if (!silent) toast(`A legfrissebb verziót használod (${cur.name}).`); return; }
     const apk = info.apk || `https://github.com/${UPDATE_REPO}/raw/${UPDATE_BRANCH}/download/dwg-mobile.apk`;
-    const go = await modal('Új verzió érhető el', `<p>Telepített: <b>${esc(cur.name)}</b><br>Elérhető: <b>${esc(info.version)}</b></p>${info.notes ? `<p class="muted">${esc(info.notes).replace(/\n/g, '<br>')}</p>` : ''}<p class="muted">A letöltés után nyisd meg a fájlt a telepítéshez (a rajzaid és beállításaid megmaradnak).</p>`,
-      [{ label: 'Később', value: null }, { label: 'Letöltés', value: 'dl', primary: true }]);
-    if (go === 'dl') openUrl(apk);
+    const go = await modal('Új verzió érhető el', `<p>Telepített: <b>${esc(cur.name)}</b><br>Elérhető: <b>${esc(info.version)}</b></p>${info.notes ? `<p class="muted">${esc(info.notes).replace(/\n/g, '<br>')}</p>` : ''}<p class="muted">A frissítés a meglévő alkalmazást írja felül, a rajzaid és beállításaid megmaradnak.</p>`,
+      [{ label: 'Később', value: null }, { label: 'Frissítés', value: 'dl', primary: true }]);
+    if (go === 'dl') installUpdate(apk);
   } catch (e) {
     busy(null);
     if (!silent) modal('Frissítés keresése', `<p>${esc(e.message || e)}</p><p class="muted">Ellenőrizd az internetkapcsolatot.</p>`, [{ label: 'OK', value: 1 }]);
   }
 }
+
+function installUpdate(apk) {
+  if (!(native && native.installUpdate)) { openUrl(apk); return; }
+  S.updateApk = apk;
+  busy('Frissítés letöltése…');
+  native.installUpdate(apk);
+}
+window.__native.onUpdateProgress = (m) => {
+  busy(m === 'engedély' ? 'Engedélyezd: „Engedélyezés ebből a forrásból”, majd lépj vissza' : 'Frissítés letöltése… ' + m);
+};
+window.__native.onUpdateDone = async (ok, msg) => {
+  busy(null);
+  if (ok) return; // az Android telepítő átvette: „Frissíted az alkalmazást?” → Frissítés
+  const r = await modal('Frissítés', `<p>${esc(msg || 'A frissítés nem sikerült.')}</p>`, [{ label: 'Bezár', value: null }, { label: 'Letöltés böngészővel', value: 'web' }]);
+  if (r === 'web' && S.updateApk) openUrl(S.updateApk);
+};
+// A legelső kiadás („CAD Néző”) más csomagnéven futott, így külön alkalmazásként maradt a telefonon.
+function checkLegacyApp() {
+  try {
+    if (!(native && native.legacyInstalled && native.legacyInstalled())) return;
+    if (S.settings.legacyAsked) return;
+    S.settings.legacyAsked = true; saveSettings();
+    modal('Régi verzió', '<p>A telefonon még rajta van a régi <b>CAD Néző</b> alkalmazás. Ez a DWG Mobile korábbi neve, már nem kap frissítést.</p><p>Eltávolítod? A DWG Mobile-t ez nem érinti.</p>',
+      [{ label: 'Nem', value: null }, { label: 'Eltávolítás', value: 'rm', primary: true }]).then(v => { if (v === 'rm') native.uninstallLegacy(); });
+  } catch (_) {}
+}
+setTimeout(checkLegacyApp, 1500);
 
 // ---------------- gombok ----------------
 $('#btnMenu').onclick = () => { $('#drawer').hidden = false; };
