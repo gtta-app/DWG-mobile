@@ -1,6 +1,10 @@
 # CAD Néző – DWG/DXF néző és szerkesztő Androidra
 
-Telepítés: `CadNezo-1.0.apk` (Android 7.0+). A telefonon engedélyezni kell az „ismeretlen forrásból” telepítést.
+## ⬇️ [Letöltés (Android APK)](https://github.com/gtta-app/CAD-Nezo/raw/main/download/CadNezo.apk)
+
+Aktuális verzió: lásd [`download/version.json`](download/version.json). Android 7.0 vagy újabb kell.
+Telepítéskor engedélyezni kell az „ismeretlen forrásból” telepítést. Frissítéskor elég az új APK-t
+a régi fölé telepíteni – vagy az alkalmazásban: **Menü → Frissítés keresése**.
 
 ## Funkciók
 - Megnyitás: DXF (ASCII, bináris, R12–2018), DWG (R13–2018; tartalék olvasó: LibreDWG). Fájlkezelőből „Megnyitás ezzel…” is működik.
@@ -10,10 +14,19 @@ Telepítés: `CadNezo-1.0.apk` (Android 7.0+). A telefonon engedélyezni kell az
 - Szerkesztés: kijelölés (koppintás, ablak), mozgatás, másolás, forgatás, törlés, csúcspont húzás, réteg/szín csere, szöveg és blokkattribútum szerkesztés, visszavonás/újra.
 - Rajzolás: vonal, vonallánc, téglalap, kör, 3 pontos ív, szöveg, pont – tárgyraszterrel, ortho móddal, koordináta-bevitellel (`x,y`, `@dx,dy`, `@táv<szög`).
 - Rétegek: be/ki, izolálás, szín, aktuális réteg, új réteg.
+- Légifotó aláfestés EOV (EPSG:23700) rajzokhoz egy gombnyomásra: Esri műholdkép (kulcs nélkül), Google műholdkép (saját Map Tiles API kulccsal), OpenStreetMap. Átlátszóság állítható.
+- Megnyitás Google Earth-ben / Google Térképen (műhold nézet) az aktuális nézet helyén.
+- Frissítés keresése: az alkalmazás naponta egyszer magától is ellenőrzi.
 - Mentés: DXF (veszteségmentes – az eredeti fájl minden adata megmarad) vagy DWG (2000–2018).
 
+## Új verzió kiadása
+1. `web/js/version.js`: `APP_VERSION` és `APP_VERSION_CODE` növelése (az Android build innen veszi).
+2. `cd android && ./gradlew assembleRelease`, majd az APK másolása: `download/CadNezo.apk`.
+3. `download/version.json` frissítése (version, versionCode, notes), commit + push a `main` ágra.
+A telepített alkalmazások a `version.json` alapján jelzik az új verziót.
+
 ## Felépítés
-- `web/` – az alkalmazás (JS): `dxf.js` (olvasás/írás), `model.js` (geometria), `render.js` (Canvas), `edit.js` (szerkesztés), `app.js` (UI), `worker.js` (DWG↔DXF).
+- `web/` – az alkalmazás (JS): `dxf.js` (olvasás/írás), `model.js` (geometria), `render.js` (Canvas), `edit.js` (szerkesztés), `app.js` (UI), `worker.js` (DWG↔DXF), `proj.js` (EOV↔WGS84), `basemap.js` (légifotó).
 - `android/` – natív héj (Java, WebView, fájlkezelés). Build: `cd android && ./gradlew assembleRelease`.
 - Könyvtárak: acad-ts (MIT) DWG olvasás/írás; LibreDWG WebAssembly (GPL-3.0) tartalék DWG olvasó.
 - Aláíró kulcs: `android/keystore/cadnezo.jks` (jelszó: cadnezo123) – őrizd meg, a frissítésekhez ugyanez kell.

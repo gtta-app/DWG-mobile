@@ -14,6 +14,7 @@
     <div id="title"><span id="fileName">Nincs megnyitott rajz</span><span id="dirty" hidden>●</span></div>
     <button class="ib" id="btnUndo" title="Visszavonás" data-icon="undo" disabled></button>
     <button class="ib" id="btnRedo" title="Újra" data-icon="redo" disabled></button>
+    <button class="ib" id="btnPhoto" title="Légifotó be/ki" data-icon="photo"></button>
     <button class="ib" id="btnExtents" title="Teljes nézet" data-icon="extents"></button>
     <button class="ib" id="btnLayers" title="Rétegek" data-icon="layers"></button>
   </header>
@@ -30,6 +31,7 @@
       <p class="hint">Két ujjal: nagyítás és mozgatás · Koppintás: kijelölés · Hosszan nyomva + húzás: ablakos kijelölés</p>
     </div>
     <div id="coords"></div>
+    <div id="attrib" hidden></div>
     <div id="toast" hidden></div>
     <div id="result" hidden><div id="resultText"></div><button class="ib small" id="resultClose" data-icon="close"></button></div>
   </main>
@@ -88,9 +90,15 @@
     <button data-menu="layers" data-icon="layers">Rétegek</button>
     <button data-menu="info" data-icon="info">Rajz adatai</button>
     <hr>
+    <button data-menu="photo" data-icon="photo">Légifotó aláfestés be/ki</button>
+    <button data-menu="earth" data-icon="globe">Megnyitás Google Earth-ben</button>
+    <button data-menu="gmaps" data-icon="pin">Megnyitás Google Térképen (műhold)</button>
+    <hr>
     <button data-menu="theme" data-icon="theme">Világos / sötét háttér</button>
     <button data-menu="settings" data-icon="settings">Beállítások</button>
+    <button data-menu="update" data-icon="update">Frissítés keresése</button>
     <button data-menu="help" data-icon="help">Súgó</button>
+    <div class="muted" id="verLabel" style="padding:10px 10px 0"></div>
   </div>
 </div>
 

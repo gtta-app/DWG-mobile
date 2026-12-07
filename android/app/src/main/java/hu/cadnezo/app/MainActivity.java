@@ -364,6 +364,32 @@ public class MainActivity extends Activity {
         public void setDirty(boolean dirty) { }
 
         @JavascriptInterface
+        public void openUrl(String url) {
+            ui.post(() -> {
+                try {
+                    Uri u = Uri.parse(url);
+                    if (!"https".equals(u.getScheme())) return;
+                    Intent i = new Intent(Intent.ACTION_VIEW, u);
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(i);
+                } catch (Exception e) {
+                    js("window.__native.onSaved(false,'','Nem nyitható meg: " + "' + " + q(url) + ")");
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String getVersion() {
+            try {
+                android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+                long code = android.os.Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : pi.versionCode;
+                return "{\"name\":" + q(pi.versionName) + ",\"code\":" + code + "}";
+            } catch (Exception e) {
+                return "{}";
+            }
+        }
+
+        @JavascriptInterface
         public void exitApp() {
             ui.post(MainActivity.this::finish);
         }

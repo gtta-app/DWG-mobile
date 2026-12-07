@@ -154,6 +154,7 @@ export class Renderer {
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
     this.canvas.style.transform = '';
     if (!this.dw) { this.renderOverlay(); return; }
+    if (this.underlay) { try { this.underlay(ctx); } catch (e) { console.warn(e); } ctx.setTransform(1, 0, 0, 1, 0, 0); }
     const vb = this.viewBox();
     const s = v.s * dpr;
     const tx = (this.W / 2 - (v.cx - this.ox) * v.s) * dpr;

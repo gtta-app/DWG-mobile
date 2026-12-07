@@ -1,0 +1,6 @@
+{
+  "version": "1.1.0",
+  "versionCode": 3,
+  "apk": "https://github.com/gtta-app/CAD-Nezo/raw/main/download/CadNezo.apk",
+  "notes": "Légifotó aláfestés EOV rajzokhoz (Esri / Google / OSM)\nMegnyitás Google Earth-ben és Google Térképen\nFrissítés keresése\nJavítás: az alsó eszköztár nem kerül a navigációs sáv alá"
+}

@@ -1,5 +1,10 @@
 plugins { id 'com.android.application' }
 
+// A verzió egyetlen helyen van: web/js/version.js
+def versionJs = rootProject.file('../web/js/version.js').text
+def appVersionName = (versionJs =~ /APP_VERSION = '([^']+)'/)[0][1]
+def appVersionCode = ((versionJs =~ /APP_VERSION_CODE = (\d+)/)[0][1]) as int
+
 android {
     namespace 'hu.cadnezo.app'
     compileSdk 35
@@ -7,8 +12,8 @@ android {
         applicationId 'hu.cadnezo.app'
         minSdk 24
         targetSdk 35
-        versionCode 2
-        versionName '1.0.1'
+        versionCode appVersionCode
+        versionName appVersionName
     }
     signingConfigs {
         release {
