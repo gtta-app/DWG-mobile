@@ -11,6 +11,7 @@ import { polygonArea, polylineLength } from './geom.js';
 import { applyIcons, icon } from './icons.js';
 import { Basemap, SOURCES, viewCenterWgs } from './basemap.js';
 import { looksLikeEov } from './proj.js';
+import { buildKml } from './kml.js';
 import { APP_VERSION, APP_VERSION_CODE, UPDATE_REPO, UPDATE_BRANCH } from './version.js';
 
 const $ = (s) => document.querySelector(s);
@@ -1495,6 +1496,104 @@ function openGoogle(kind) {
   }
 }
 
+// ---------------- KML export (nyomvonal) ----------------
+function shareBytes(bytes, name, mime, action) {
+  if (native && native.shareCommit) {
+    native.saveBegin();
+    const CH = 3 * 256 * 1024;
+    for (let i = 0; i < bytes.length; i += CH) native.saveChunk(b64FromBytes(bytes.subarray(i, i + CH)));
+    native.shareCommit(action, name, mime);
+    return;
+  }
+  deliver(bytes, name, mime, 'export');
+}
+window.__native.onShared = (ok, msg) => {
+  if (!ok) modal('KML', `<p>${esc(msg || 'Nem sikerült.')}</p>`, [{ label: 'OK', value: 1 }]);
+};
+
+function showKmlExport() {
+  if (!drawingIsEov()) {
+    modal('KML export', '<p>A KML-hez a rajznak EOV (EPSG:23700) koordinátákban kell lennie, ez a rajz nem annak tűnik.</p>', [{ label: 'OK', value: 1 }]);
+    return;
+  }
+  const dw = S.dw;
+  const counts = new Map();
+  for (const e of dw.entities) if (!e.deleted && e.geo && !e.geo.paper && e.geo.prims.length) counts.set(e.geo.layer, (counts.get(e.geo.layer) || 0) + 1);
+  const names = [...counts.keys()].sort((a, b) => a.localeCompare(b, 'hu'));
+  let saved = [];
+  try { saved = JSON.parse(localStorage.getItem('kmlLayers') || '[]'); } catch (_) {}
+  const sel = new Set(saved.filter(n => counts.has(n)));
+  if (!sel.size) {
+    // alapértelmezés: a nyomvonalnak tűnő rétegek
+    for (const n of names) if (/nyom|gerinc|le[aá]gaz|alép|alep|kábel|kabel|trasz|route|trace|kpe|optika/i.test(n)) sel.add(n);
+  }
+  const hasSel = R.selected.size > 0;
+  const base = (S.file.name || 'rajz').replace(/\.(dwg|dxf)$/i, '');
+  openSheet('KML export (Google Earth / Térkép)', `
+    <div class="row"><input id="kmlFilter" placeholder="Réteg szűrése…" style="flex:1"></div>
+    <div class="btnrow" style="margin-top:0">
+      <button class="small" id="kmlAll">Mind</button>
+      <button class="small" id="kmlNone">Egyik sem</button>
+      <button class="small" id="kmlVisible">Látható rétegek</button>
+    </div>
+    <div id="kmlList" style="max-height:34vh;overflow-y:auto;margin:6px 0;border-top:1px solid var(--line)"></div>
+    ${hasSel ? `<label class="layer"><input type="checkbox" id="kmlOnlySel"> <span class="nm">Csak a kijelölt elemek (${R.selected.size} db)</span></label>` : ''}
+    <label class="layer"><input type="checkbox" id="kmlBlocks" checked> <span class="nm">Blokkok pontként (attribútumokkal)</span></label>
+    <label class="layer"><input type="checkbox" id="kmlTexts"> <span class="nm">Szövegek pontként</span></label>
+    <div class="row"><label>Fájlnév</label><input id="kmlName" value="${esc(base)}"></div>
+    <div class="muted" id="kmlInfo"></div>
+    <div class="btnrow">
+      <button class="primary" id="kmlOpen" data-icon="globe">Megnyitás (Google Earth)</button>
+      <button id="kmlShare">Megosztás…</button>
+      <button id="kmlSave" data-icon="save">Mentés fájlba</button>
+      <button id="kmlMyMaps" data-icon="pin">Google Térképre (My Maps)</button>
+    </div>
+    <p class="muted">A Google Térkép alkalmazás közvetlenül nem nyit meg KML-t. Megjelenítéshez: <b>Google Térképre (My Maps)</b> → Új térkép → Importálás → válaszd a mentett/megosztott KML-t. Utána a Google Térkép appban: Mentett → Térképek.</p>`, (body) => {
+    const list = body.querySelector('#kmlList');
+    const draw = () => {
+      const f = body.querySelector('#kmlFilter').value.trim().toLowerCase();
+      list.innerHTML = names.filter(n => !f || n.toLowerCase().includes(f)).map(n => {
+        const rgb = dw.layerColor(n);
+        return `<label class="layer"><input type="checkbox" data-l="${esc(n)}" ${sel.has(n) ? 'checked' : ''}><span class="sw" style="background:${rgbCss(rgb, false)};width:16px;height:16px"></span><span class="nm">${esc(n)}<small>${counts.get(n)}</small></span></label>`;
+      }).join('') || '<p class="muted">Nincs ilyen réteg.</p>';
+      info();
+    };
+    const info = () => { body.querySelector('#kmlInfo').textContent = `${sel.size} réteg kiválasztva`; };
+    list.addEventListener('change', (ev) => {
+      const c = ev.target.closest('[data-l]'); if (!c) return;
+      if (c.checked) sel.add(c.dataset.l); else sel.delete(c.dataset.l);
+      info();
+    });
+    body.querySelector('#kmlFilter').oninput = draw;
+    const visibleNames = () => names.filter(n => body.querySelector('#kmlFilter').value.trim() === '' || n.toLowerCase().includes(body.querySelector('#kmlFilter').value.trim().toLowerCase()));
+    body.querySelector('#kmlAll').onclick = () => { for (const n of visibleNames()) sel.add(n); draw(); };
+    body.querySelector('#kmlNone').onclick = () => { for (const n of visibleNames()) sel.delete(n); draw(); };
+    body.querySelector('#kmlVisible').onclick = () => { sel.clear(); for (const n of names) if (dw.layerVisible(n)) sel.add(n); draw(); };
+    draw();
+    const make = () => {
+      const onlySel = body.querySelector('#kmlOnlySel');
+      const useSel = onlySel && onlySel.checked;
+      if (!useSel && !sel.size) { toast('Válassz ki legalább egy réteget.'); return null; }
+      localStorage.setItem('kmlLayers', JSON.stringify([...sel]));
+      const name = (body.querySelector('#kmlName').value.trim() || base).replace(/[\\/:*?"<>|]/g, '_');
+      const r = buildKml(dw, {
+        layers: useSel ? null : sel,
+        ents: useSel ? [...R.selected] : null,
+        blocksAsPoints: body.querySelector('#kmlBlocks').checked,
+        texts: body.querySelector('#kmlTexts').checked,
+        name,
+      });
+      if (!r.count) { toast('A kiválasztásban nincs exportálható elem.'); return null; }
+      return { bytes: new TextEncoder().encode(r.xml), name: name + '.kml', count: r.count };
+    };
+    const MIME = 'application/vnd.google-earth.kml+xml';
+    body.querySelector('#kmlOpen').onclick = () => { const k = make(); if (k) { toast(`${k.count} elem exportálva`); shareBytes(k.bytes, k.name, MIME, 'view'); } };
+    body.querySelector('#kmlShare').onclick = () => { const k = make(); if (k) shareBytes(k.bytes, k.name, MIME, 'send'); };
+    body.querySelector('#kmlSave').onclick = () => { const k = make(); if (k) { S.pendingSave = null; deliver(k.bytes, k.name, MIME, 'export'); } };
+    body.querySelector('#kmlMyMaps').onclick = () => openUrl('https://www.google.com/maps/d/');
+  });
+}
+
 // ---------------- frissítés keresése ----------------
 function currentVersion() {
   try { if (native && native.getVersion) { const j = JSON.parse(native.getVersion()); return { name: j.name, code: j.code }; } } catch (_) {}
@@ -1534,7 +1633,7 @@ $('#drawer').addEventListener('click', async (e) => {
   if (e.target.id === 'drawer') { $('#drawer').hidden = true; return; }
   const b = e.target.closest('[data-menu]'); if (!b) return;
   $('#drawer').hidden = true;
-  const needDw = ['save', 'saveas', 'search', 'layers', 'info'];
+  const needDw = ['save', 'saveas', 'search', 'layers', 'info', 'kml'];
   if (needDw.includes(b.dataset.menu) && !S.dw) { toast('Nincs megnyitott rajz.'); return; }
   switch (b.dataset.menu) {
     case 'open': if (await guardDirty()) { S.dirty = false; updateTitle(); openFile(); } break;
@@ -1550,6 +1649,7 @@ $('#drawer').addEventListener('click', async (e) => {
     case 'photo': togglePhoto(); break;
     case 'earth': openGoogle('earth'); break;
     case 'gmaps': openGoogle('maps'); break;
+    case 'kml': showKmlExport(); break;
     case 'update': checkUpdate(false); break;
   }
 });
