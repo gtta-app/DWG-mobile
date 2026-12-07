@@ -29,6 +29,10 @@
       <p>DWG és DXF rajzok megtekintése, mérése és szerkesztése Androidon.</p>
       <button class="primary big" id="btnWelcomeOpen">Fájl megnyitása</button>
       <button class="big" id="btnWelcomeNew">Új rajz</button>
+      <div id="recentBox" hidden>
+        <div class="recent-head"><span>Legutóbbi rajzok</span><button class="ib small" id="recentEdit" title="Szerkesztés">Szerkeszt</button></div>
+        <div id="recentList"></div>
+      </div>
       <p class="hint">Két ujjal: nagyítás és mozgatás · Koppintás: kijelölés · Hosszan nyomva + húzás: ablakos kijelölés</p>
     </div>
     <div id="coords"></div>
@@ -86,6 +90,7 @@
     <div class="drawer-head">DWG Mobile</div>
     <button data-menu="open" data-icon="open">Megnyitás…</button>
     <button data-menu="new" data-icon="new">Új rajz</button>
+    <button data-menu="recent" data-icon="clock">Legutóbbi rajzok</button>
     <button data-menu="save" data-icon="save">Mentés</button>
     <button data-menu="saveas" data-icon="save">Mentés másként…</button>
     <hr>

@@ -1714,6 +1714,70 @@ function showKmlExport() {
   });
 }
 
+// ---------------- legutóbbi rajzok ----------------
+function recentItems() {
+  try { return native && native.getRecent ? JSON.parse(native.getRecent()) : []; } catch (_) { return []; }
+}
+function agoText(t) {
+  const d = (Date.now() - t) / 1000;
+  if (d < 90) return 'az imént';
+  if (d < 3600) return Math.round(d / 60) + ' perce';
+  if (d < 86400) return Math.round(d / 3600) + ' órája';
+  if (d < 7 * 86400) return Math.round(d / 86400) + ' napja';
+  return new Date(t).toLocaleDateString('hu-HU');
+}
+function recentHtml(items) {
+  return items.map((r, i) => {
+    const ext = (/\.(\w+)$/.exec(r.name || '') || [, '?'])[1].toUpperCase().slice(0, 4);
+    return `<div class="recent-item" data-i="${i}"><div class="ri-ic">${esc(ext)}</div><div class="ri-txt"><div class="ri-name">${esc(r.name || 'rajz')}</div><div class="ri-sub">${esc(agoText(r.time || 0))}${r.copy ? ' · másolat' : ''}</div></div><button class="ib small ri-del" data-del="${i}" title="Eltávolítás a listából">${icon('close')}</button></div>`;
+  }).join('');
+}
+async function openRecentItem(r) {
+  if (!(await guardDirty())) return;
+  S.dirty = false; updateTitle();
+  closeSheet();
+  busy('Megnyitás…');
+  native.openRecent(r.uri);
+}
+function bindRecentList(el, items) {
+  el.onclick = (ev) => {
+    const del = ev.target.closest('[data-del]');
+    if (del) { ev.stopPropagation(); native.removeRecent(items[+del.dataset.del].uri); return; }
+    const row = ev.target.closest('.recent-item'); if (!row) return;
+    openRecentItem(items[+row.dataset.i]);
+  };
+}
+function renderRecent() {
+  const items = recentItems();
+  const box = $('#recentBox');
+  box.hidden = !items.length;
+  if (!items.length) { box.classList.remove('editing'); return; }
+  $('#recentList').innerHTML = recentHtml(items.slice(0, 8));
+  bindRecentList($('#recentList'), items);
+  if (S.sheetName === 'Legutóbbi rajzok') showRecent();
+}
+function showRecent() {
+  const items = recentItems();
+  if (!native || !native.getRecent) { toast('A legutóbbi rajzok listája csak az Android alkalmazásban érhető el.'); return; }
+  openSheet('Legutóbbi rajzok', items.length
+    ? `<div id="recentSheetList" class="editing-ok">${recentHtml(items)}</div><div class="btnrow"><button class="small danger" id="recentClear">Lista törlése</button></div><p class="muted">A × gombbal egy rajz kivehető a listából (a fájl nem törlődik).</p>`
+    : '<p class="muted">Még nincs megnyitott rajz.</p>', (body) => {
+    const l = body.querySelector('#recentSheetList');
+    if (!l) return;
+    l.querySelectorAll('.ri-del').forEach(b => { b.style.display = 'inline-flex'; });
+    bindRecentList(l, items);
+    body.querySelector('#recentClear').onclick = async () => { if (await confirmBox('Lista törlése', 'Törlöd a legutóbbi rajzok listáját? (A fájlok megmaradnak.)', 'Törlés')) native.clearRecent(); };
+  });
+}
+window.__native.onRecentChanged = () => renderRecent();
+window.__native.onRecentMissing = async (uri) => {
+  busy(null);
+  const r = await modal('Nem található', '<p>Ez a rajz már nem érhető el (áthelyezték, törölték, vagy megszűnt a hozzáférés).</p>', [{ label: 'Kivétel a listából', value: 'rm', primary: true }, { label: 'Bezár', value: null }]);
+  if (r === 'rm') native.removeRecent(uri);
+};
+$('#recentEdit').onclick = () => { const b = $('#recentBox'); b.classList.toggle('editing'); $('#recentEdit').textContent = b.classList.contains('editing') ? 'Kész' : 'Szerkeszt'; };
+renderRecent();
+
 // ---------------- frissítés keresése ----------------
 function currentVersion() {
   try { if (native && native.getVersion) { const j = JSON.parse(native.getVersion()); return { name: j.name, code: j.code }; } } catch (_) {}
@@ -1785,6 +1849,7 @@ $('#drawer').addEventListener('click', async (e) => {
   switch (b.dataset.menu) {
     case 'open': if (await guardDirty()) { S.dirty = false; updateTitle(); openFile(); } break;
     case 'new': newDrawing(); break;
+    case 'recent': showRecent(); break;
     case 'save': saveQuick(); break;
     case 'saveas': saveAs(); break;
     case 'search': showSearch(); break;
