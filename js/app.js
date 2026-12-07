@@ -447,10 +447,13 @@ function defaultTextHeight() {
   return Math.round(h / p) * p;
 }
 
+// ezeknél az eszközöknél egy húzás = kezdőpont + végpont (nem kell külön kezdőpontot megadni)
+const DRAG_TOOLS = new Set(['line', 'pline', 'rect', 'circle', 'measure', 'area']);
+
 const TOOLS = {
   select: null,
   line: () => ({
-    pts: [], prompt() { return this.pts.length ? 'Következő pont (Kész a befejezéshez):' : 'Vonal első pontja:'; },
+    pts: [], prompt() { return this.pts.length ? 'Következő pont (Kész a befejezéshez):' : 'Húzd az ujjad a vonalhoz (vagy koppints a pontokra):'; },
     onPoint(p) {
       const l = lastPt(this);
       if (l) {
@@ -464,7 +467,7 @@ const TOOLS = {
     canClose: () => false,
   }),
   pline: () => ({
-    pts: [], closable: true, prompt() { return this.pts.length < 2 ? 'Vonallánc pontja:' : 'Következő pont (Kész / Zár):'; },
+    pts: [], closable: true, prompt() { return this.pts.length < 2 ? (this.pts.length ? 'Következő pont:' : 'Húzd az ujjad, vagy koppints a pontokra:') : 'Következő pont (Kész / Zár):'; },
     onPoint(p) { this.pts.push(p); },
     preview(ctx, cur) { drawPts(ctx, this.pts, false); rubber(ctx, lastPt(this), cur); },
     finish(closed) {
@@ -476,7 +479,7 @@ const TOOLS = {
     },
   }),
   rect: () => ({
-    pts: [], prompt() { return this.pts.length ? 'Szemközti sarok:' : 'Téglalap első sarka:'; },
+    pts: [], prompt() { return this.pts.length ? 'Szemközti sarok:' : 'Húzd az ujjad sarokból sarokba:'; },
     onPoint(p) {
       if (!this.pts.length) { this.pts.push(p); return; }
       const a = this.pts[0];
@@ -492,7 +495,7 @@ const TOOLS = {
     },
   }),
   circle: () => ({
-    pts: [], prompt() { return this.pts.length ? 'Sugár (pont vagy szám):' : 'Kör középpontja:'; },
+    pts: [], prompt() { return this.pts.length ? 'Sugár (pont vagy szám):' : 'Húzd az ujjad a középpontból:'; },
     onPoint(p) {
       if (!this.pts.length) { this.pts.push(p); return; }
       const c = this.pts[0];
@@ -935,8 +938,9 @@ stage.addEventListener('pointerdown', (e) => {
   if (ptrs.size > 2) return;
   if (e.pointerType === 'mouse' && e.button !== 0) { gesture = { kind: 'pan', last: [x, y] }; return; }
   if (S.tool) {
-    gesture = { kind: 'aim', pt: e.pointerType };
+    gesture = { kind: 'aim', pt: e.pointerType, sx: x, sy: y, moved: false };
     aimAt(x, y, true, e.pointerType);
+    gesture.start = S.cursor && S.cursor.w;
     R.renderOverlay(); showCoords();
     return;
   }
@@ -1004,6 +1008,20 @@ stage.addEventListener('pointermove', (e) => {
       break;
     }
     case 'aim':
+      // húzással rajzolás: ahol az ujj leért, az a kezdőpont, ahol felemeled, az a végpont
+      if (!gesture.moved && Math.hypot(x - gesture.sx, y - gesture.sy) > 14) {
+        gesture.moved = true;
+        const t = S.tool;
+        if (t && DRAG_TOOLS.has(S.toolName) && t.pts && gesture.start) {
+          // vonalnál: ha a húzás nem az előző végpontnál indul, új, különálló vonal kezdődik
+          if (S.toolName === 'line' && t.pts.length) {
+            const l = t.pts[t.pts.length - 1];
+            if (Math.hypot(l[0] - gesture.start[0], l[1] - gesture.start[1]) * R.view.s > 24) t.pts = [];
+          }
+          if (!t.pts.length) toolPoint(gesture.start);
+        }
+      }
+      // falls through
     case 'grip':
       aimAt(x, y, true, gesture.pt);
       R.renderOverlay(); showCoords();
@@ -1264,6 +1282,11 @@ function showProps() {
 function showLayers() {
   if (!S.dw) return;
   const dw = S.dw;
+  // újrarajzoláskor maradjon meg a szűrés és a görgetési pozíció
+  const keepScroll = S.sheetName && S.sheetName.startsWith('Rétegek') ? $('#sheetBody').scrollTop : 0;
+  if (!(S.sheetName && S.sheetName.startsWith('Rétegek'))) S.layerFilter = '';
+  const lf = (S.layerFilter || '').toLowerCase();
+  const match = (n) => !lf || n.toLowerCase().includes(lf);
   const counts = new Map();
   for (const e of dw.entities) if (!e.deleted) counts.set(e.geo.layer, (counts.get(e.geo.layer) || 0) + 1);
   const names = [...dw.layers.keys()].sort((a, b) => a.localeCompare(b, 'hu'));
@@ -1271,12 +1294,12 @@ function showLayers() {
     <div class="btnrow" style="margin:0 0 8px">
       <button class="small" id="lAllOn">Mind be</button><button class="small" id="lAllOff">Mind ki</button>
       <button class="small primary" id="lNew">Új réteg</button>
-      <input id="lFilter" placeholder="Szűrés…" style="flex:1;min-width:100px">
+      <input id="lFilter" placeholder="Szűrés…" style="flex:1;min-width:100px" value="${esc(S.layerFilter || '')}">
     </div>
     <div id="lList">${names.map(n => {
       const L = dw.layers.get(n);
       const vis = !L.off && !L.frozen;
-      return `<div class="layer ${n === dw.currentLayer ? 'cur' : ''} ${vis ? '' : 'hidden'}" data-n="${esc(n)}">
+      return `<div class="layer ${n === dw.currentLayer ? 'cur' : ''} ${vis ? '' : 'hidden'}" data-n="${esc(n)}"${match(n) ? '' : ' hidden'}>
         <button class="ib small" data-a="vis">${icon(vis ? 'eye' : 'eyeoff')}</button>
         <span class="sw" data-a="color" style="background:${rgbCss(L.rgb, false)}"></span>
         <span class="nm" data-a="cur">${esc(n)}<small>${counts.get(n) || 0}${L.frozen ? ' · fagyasztva' : ''}</small></span>
@@ -1313,8 +1336,11 @@ function showLayers() {
         if (c != null) { tableOp('réteg szín', () => dw.setLayerColor(n, c)); showLayers(); }
       }
     });
-    body.querySelector('#lAllOn').onclick = () => { tableOp('minden réteg be', () => { for (const k of dw.layers.keys()) dw.setLayerVisible(k, true); }); showLayers(); };
-    body.querySelector('#lAllOff').onclick = () => { tableOp('minden réteg ki', () => { for (const k of dw.layers.keys()) if (k !== dw.currentLayer) dw.setLayerVisible(k, false); }); showLayers(); };
+    // szűrés közben a „Mind be/ki” csak a szűrt rétegekre vonatkozik
+    const filtered = () => [...dw.layers.keys()].filter(k => { const q = (S.layerFilter || '').toLowerCase(); return !q || k.toLowerCase().includes(q); });
+    body.querySelector('#lAllOn').onclick = () => { tableOp('rétegek be', () => { for (const k of filtered()) dw.setLayerVisible(k, true); }); showLayers(); };
+    body.querySelector('#lAllOff').onclick = () => { tableOp('rétegek ki', () => { for (const k of filtered()) if (k !== dw.currentLayer) dw.setLayerVisible(k, false); }); showLayers(); };
+    body.scrollTop = keepScroll;
     body.querySelector('#lNew').onclick = async () => {
       const name = await promptBox('Új réteg', 'Az új réteg neve:', '');
       if (!name || !name.trim()) return;
@@ -1326,6 +1352,7 @@ function showLayers() {
     };
     const f = body.querySelector('#lFilter');
     f.addEventListener('input', () => {
+      S.layerFilter = f.value;
       const q = f.value.toLowerCase();
       list.querySelectorAll('.layer').forEach(r => { r.hidden = q && !r.dataset.n.toLowerCase().includes(q); });
     });

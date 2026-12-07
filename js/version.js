@@ -1,6 +1,6 @@
 // Az alkalmazás verziója – az Android build is innen olvassa (versionName / versionCode).
-export const APP_VERSION = '1.3.1';
-export const APP_VERSION_CODE = 6;
+export const APP_VERSION = '1.3.2';
+export const APP_VERSION_CODE = 7;
 // GitHub tároló, ahonnan a frissítések érkeznek.
 export const UPDATE_REPO = 'gtta-app/dwg-mobile';
 export const UPDATE_BRANCH = 'main';
