@@ -9,6 +9,9 @@ import {
 import { aciToRgb, rgbCss, COMMON_COLORS } from './aci.js';
 import { polygonArea, polylineLength } from './geom.js';
 import { applyIcons, icon } from './icons.js';
+import { Basemap, SOURCES, viewCenterWgs } from './basemap.js';
+import { looksLikeEov } from './proj.js';
+import { APP_VERSION, APP_VERSION_CODE, UPDATE_REPO, UPDATE_BRANCH } from './version.js';
 
 const $ = (s) => document.querySelector(s);
 const native = window.AndroidBridge || null;
@@ -24,12 +27,22 @@ const S = {
   snap: true, ortho: false, multi: false,
   cursorOffset: 70,
   measureMarks: null,
-  settings: { light: false, cursorOffset: 70, textHeight: 0 },
+  settings: { light: false, cursorOffset: 70, textHeight: 0, photoSource: 'esri', photoOpacity: 0.85, googleKey: '', lastUpdateCheck: 0 },
 };
 try { Object.assign(S.settings, JSON.parse(localStorage.getItem('cadSettings') || '{}')); } catch (_) {}
 S.cursorOffset = S.settings.cursorOffset;
 
 const R = new Renderer($('#cv'), $('#ov'));
+const BM = new Basemap(() => scheduleTileRender());
+BM.setSource(S.settings.photoSource);
+BM.opacity = S.settings.photoOpacity;
+BM.googleKey = S.settings.googleKey;
+R.underlay = (ctx) => BM.draw(ctx, R);
+let tileTimer = 0;
+function scheduleTileRender() {
+  if (tileTimer) return;
+  tileTimer = setTimeout(() => { tileTimer = 0; if (!gesture) fullRender(); }, 120);
+}
 R.light = !!S.settings.light;
 document.body.classList.toggle('light', R.light);
 
@@ -175,6 +188,7 @@ function setDrawing(dw, file) {
   R.setDrawing(dw);
   R.resize();
   R.zoomExtents();
+  if (BM.enabled && !drawingIsEov()) setPhoto(false, true);
   setTool('select');
   updateTitle();
   updateUndoButtons();
@@ -1390,8 +1404,19 @@ function showSettings() {
     <p class="muted">Rajzoláskor a célkereszt ennyivel az ujjad fölött jelenik meg, hogy lásd, hová teszed a pontot. 0 = közvetlenül az ujj alatt.</p>
     <div class="row"><label>Szövegmagasság</label><input id="sTh" type="number" step="any" min="0" value="${S.settings.textHeight || 0}"></div>
     <p class="muted">0 = automatikus (a nagyításhoz igazodik).</p>
+    <hr style="border-color:var(--line)">
+    <div class="row"><label>Légifotó forrás</label><select id="sSrc">${Object.entries(SOURCES).map(([k, v]) => `<option value="${k}" ${k === BM.source ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select></div>
+    <div class="row"><label>Átlátszatlanság</label><input id="sOp" type="range" min="0.2" max="1" step="0.05" value="${BM.opacity}"></div>
+    <div class="row"><label>Google API kulcs</label><input id="sKey" type="text" autocomplete="off" value="${esc(BM.googleKey)}" placeholder="csak a Google forráshoz"></div>
+    <p class="muted">A Google műholdképhez saját Google Cloud „Map Tiles API” kulcs kell (havi ingyenes kerettel). Kulcs nélkül az Esri műholdkép használható, ami szintén friss, nagy felbontású légifotó.</p>
     <div class="btnrow"><button class="primary" id="sSave">Mentés</button></div>`, (body) => {
+    body.querySelector('#sOp').addEventListener('input', (e) => { BM.opacity = parseFloat(e.target.value); fullRender(); });
     body.querySelector('#sSave').onclick = () => {
+      BM.setSource(body.querySelector('#sSrc').value);
+      BM.googleKey = body.querySelector('#sKey').value.trim();
+      BM.opacity = parseFloat(body.querySelector('#sOp').value);
+      S.settings.photoSource = BM.source; S.settings.googleKey = BM.googleKey; S.settings.photoOpacity = BM.opacity;
+      if (BM.enabled) setPhoto(true);
       S.cursorOffset = Math.max(0, Math.min(200, parseInt(body.querySelector('#sOff').value, 10) || 0));
       S.settings.cursorOffset = S.cursorOffset;
       S.settings.textHeight = parseFloat(body.querySelector('#sTh').value) || 0;
@@ -1420,6 +1445,89 @@ function toggleTheme() {
   fullRender();
 }
 
+// ---------------- légifotó, Google Earth ----------------
+function drawingIsEov() {
+  return !!S.dw && looksLikeEov(S.dw.extents(true));
+}
+async function setPhoto(on, silent) {
+  if (on && !drawingIsEov()) {
+    if (!silent) modal('Légifotó', '<p>A légifotó csak EOV (EPSG:23700) koordinátájú rajzok alá tehető. Ennek a rajznak a koordinátái nem tűnnek EOV-nak.</p>', [{ label: 'OK', value: 1 }]);
+    on = false;
+  }
+  if (on && SOURCES[BM.source].needsKey) {
+    try { busy('Kapcsolódás a Google-höz…'); await BM.ensureGoogleSession(); }
+    catch (e) {
+      busy(null);
+      const r = await modal('Google műholdkép', `<p>${esc(e.message)}</p><p>Helyette Esri műholdkép használata?</p>`, [{ label: 'Mégse', value: null }, { label: 'Esri használata', value: 'esri', primary: true }]);
+      if (r !== 'esri') { on = false; }
+      else { BM.setSource('esri'); S.settings.photoSource = 'esri'; saveSettings(); }
+    } finally { busy(null); }
+  }
+  BM.enabled = on;
+  $('#btnPhoto').classList.toggle('on', on);
+  const at = $('#attrib');
+  at.hidden = !on;
+  at.textContent = on ? SOURCES[BM.source].attrib : '';
+  fullRender();
+  if (on && !silent) toast('Légifotó: ' + SOURCES[BM.source].name, 1600);
+}
+function togglePhoto() {
+  if (!S.dw) { toast('Nincs megnyitott rajz.'); return; }
+  setPhoto(!BM.enabled);
+}
+function openUrl(url) {
+  if (native && native.openUrl) native.openUrl(url);
+  else window.open(url, '_blank', 'noopener');
+}
+function openGoogle(kind) {
+  if (!drawingIsEov()) {
+    modal('Google Earth / Térkép', '<p>Ehhez a rajznak EOV koordinátákban kell lennie.</p>', [{ label: 'OK', value: 1 }]);
+    return;
+  }
+  const c = viewCenterWgs(R);
+  const lat = c.lat.toFixed(7), lon = c.lon.toFixed(7);
+  if (kind === 'earth') {
+    const dist = Math.max(80, Math.min(50000, c.width * 1.2)).toFixed(0);
+    openUrl(`https://earth.google.com/web/@${lat},${lon},150a,${dist}d,35y,0h,0t,0r`);
+  } else {
+    const zoom = Math.max(5, Math.min(21, Math.round(Math.log2(40075016 * Math.cos(c.lat * Math.PI / 180) / Math.max(c.width, 10)))));
+    openUrl(`https://www.google.com/maps/@?api=1&map_action=map&center=${lat},${lon}&zoom=${zoom}&basemap=satellite`);
+  }
+}
+
+// ---------------- frissítés keresése ----------------
+function currentVersion() {
+  try { if (native && native.getVersion) { const j = JSON.parse(native.getVersion()); return { name: j.name, code: j.code }; } } catch (_) {}
+  return { name: APP_VERSION, code: APP_VERSION_CODE };
+}
+function cmpVer(a, b) {
+  const pa = String(a).replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
+  const pb = String(b).replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d; }
+  return 0;
+}
+async function checkUpdate(silent) {
+  const cur = currentVersion();
+  if (!silent) busy('Frissítés keresése…');
+  try {
+    const url = `https://raw.githubusercontent.com/${UPDATE_REPO}/${UPDATE_BRANCH}/download/version.json?t=${Date.now()}`;
+    const r = await fetch(url, { cache: 'no-store' });
+    if (!r.ok) throw new Error('A frissítési információ nem érhető el (HTTP ' + r.status + ').');
+    const info = await r.json();
+    S.settings.lastUpdateCheck = Date.now(); saveSettings();
+    busy(null);
+    const newer = (info.versionCode && cur.code) ? info.versionCode > cur.code : cmpVer(info.version, cur.name) > 0;
+    if (!newer) { if (!silent) toast(`A legfrissebb verziót használod (${cur.name}).`); return; }
+    const apk = info.apk || `https://github.com/${UPDATE_REPO}/raw/${UPDATE_BRANCH}/download/CadNezo.apk`;
+    const go = await modal('Új verzió érhető el', `<p>Telepített: <b>${esc(cur.name)}</b><br>Elérhető: <b>${esc(info.version)}</b></p>${info.notes ? `<p class="muted">${esc(info.notes).replace(/\n/g, '<br>')}</p>` : ''}<p class="muted">A letöltés után nyisd meg a fájlt a telepítéshez (a rajzaid és beállításaid megmaradnak).</p>`,
+      [{ label: 'Később', value: null }, { label: 'Letöltés', value: 'dl', primary: true }]);
+    if (go === 'dl') openUrl(apk);
+  } catch (e) {
+    busy(null);
+    if (!silent) modal('Frissítés keresése', `<p>${esc(e.message || e)}</p><p class="muted">Ellenőrizd az internetkapcsolatot.</p>`, [{ label: 'OK', value: 1 }]);
+  }
+}
+
 // ---------------- gombok ----------------
 $('#btnMenu').onclick = () => { $('#drawer').hidden = false; };
 $('#drawer').addEventListener('click', async (e) => {
@@ -1439,8 +1547,13 @@ $('#drawer').addEventListener('click', async (e) => {
     case 'theme': toggleTheme(); break;
     case 'settings': showSettings(); break;
     case 'help': showHelp(); break;
+    case 'photo': togglePhoto(); break;
+    case 'earth': openGoogle('earth'); break;
+    case 'gmaps': openGoogle('maps'); break;
+    case 'update': checkUpdate(false); break;
   }
 });
+$('#btnPhoto').onclick = () => togglePhoto();
 $('#btnWelcomeOpen').onclick = openFile;
 $('#btnWelcomeNew').onclick = newDrawing;
 $('#btnUndo').onclick = () => undoRedo(true);
@@ -1476,9 +1589,11 @@ window.addEventListener('resize', () => {
 });
 
 // tesztekhez / hibakereséshez
-window.__cad = { S, R, loadBytes, undoRedo, setTool, toolPoint, saveAs, dxfBytes, deleteSelected, showLayers, showProps, showSearch };
+window.__cad = { S, R, BM, setPhoto, checkUpdate, loadBytes, undoRedo, setTool, toolPoint, saveAs, dxfBytes, deleteSelected, showLayers, showProps, showSearch };
 
 applyIcons();
+$('#verLabel').textContent = 'Verzió: ' + currentVersion().name;
+if (Date.now() - (S.settings.lastUpdateCheck || 0) > 20 * 3600 * 1000) setTimeout(() => checkUpdate(true), 4000);
 R.resize();
 fullRender();
 showCoords();

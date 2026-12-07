@@ -103,3 +103,7 @@ svg.ic { width: 22px; height: 22px; display: block; fill: none; stroke: currentC
 [hidden] { display: none !important; }
 
 body.light { --bg: #e9ecef; }
+
+#attrib { position: absolute; right: 6px; bottom: 32px; font-size: 10px; color: #fff; background: rgba(0,0,0,.45); padding: 2px 6px; border-radius: 4px; pointer-events: none; }
+.ib.on { background: rgba(61,155,255,.22); color: #cfe6ff; }
+input[type=range] { padding: 0; }
