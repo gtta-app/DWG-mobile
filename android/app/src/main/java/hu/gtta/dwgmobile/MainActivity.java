@@ -238,23 +238,153 @@ public class MainActivity extends Activity {
 
     private void deliverOpened(Uri uri, boolean fromPicker) {
         boolean writable = false;
-        if (fromPicker) {
+        boolean persisted = false;
+        try {
+            getContentResolver().takePersistableUriPermission(uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            writable = true;
+            persisted = true;
+        } catch (Exception e) {
             try {
-                getContentResolver().takePersistableUriPermission(uri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-                writable = true;
-            } catch (Exception e) {
-                try {
-                    getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                } catch (Exception ignored) { }
-            }
+                getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                persisted = true;
+            } catch (Exception ignored) { }
         }
+        if (fromPicker && !writable) writable = canWrite(uri);
         currentUri = uri;
         currentWritable = writable;
         String token = "f" + (++tokenCounter);
         fileTokens.put(token, uri);
         String name = displayName(uri);
+        addRecent(uri, name, persisted);
         js("window.__native.onFileOpened(" + q(token) + "," + q(name) + "," + writable + ")");
+    }
+
+    private boolean canWrite(Uri uri) {
+        for (android.content.UriPermission p : getContentResolver().getPersistedUriPermissions())
+            if (p.getUri().equals(uri) && p.isWritePermission()) return true;
+        return false;
+    }
+
+    // ---------------- legutóbbi rajzok ----------------
+    private static final int RECENT_MAX = 20;
+    private static final long COPY_MAX_BYTES = 60L * 1024 * 1024;
+
+    private org.json.JSONArray recentList() {
+        try {
+            return new org.json.JSONArray(getSharedPreferences("recent", MODE_PRIVATE).getString("list", "[]"));
+        } catch (Exception e) {
+            return new org.json.JSONArray();
+        }
+    }
+
+    private synchronized void storeRecent(org.json.JSONArray a) {
+        getSharedPreferences("recent", MODE_PRIVATE).edit().putString("list", a.toString()).apply();
+        // a listából kikerült fájlmásolatok törlése
+        java.io.File dir = new java.io.File(getFilesDir(), "recent");
+        java.io.File[] files = dir.listFiles();
+        if (files != null) {
+            java.util.HashSet<String> keep = new java.util.HashSet<>();
+            for (int i = 0; i < a.length(); i++) { String c = a.optJSONObject(i).optString("copy", ""); if (!c.isEmpty()) keep.add(c); }
+            for (java.io.File f : files) if (!keep.contains(f.getPath())) //noinspection ResultOfMethodCallIgnored
+                f.delete();
+        }
+        js("window.__native.onRecentChanged && window.__native.onRecentChanged()");
+    }
+
+    private synchronized void putRecent(org.json.JSONObject entry) {
+        org.json.JSONArray old = recentList();
+        org.json.JSONArray a = new org.json.JSONArray();
+        a.put(entry);
+        for (int i = 0; i < old.length() && a.length() < RECENT_MAX; i++) {
+            org.json.JSONObject o = old.optJSONObject(i);
+            if (o == null || o.optString("uri").equals(entry.optString("uri"))) continue;
+            a.put(o);
+        }
+        storeRecent(a);
+    }
+
+    /** Megjegyzi a megnyitott fájlt; ha nincs tartós hozzáférés (pl. e-mail melléklet), belső másolatot készít róla. */
+    private void addRecent(Uri uri, String name, boolean persisted) {
+        if ("file".equals(uri.getScheme())) return; // saját másolat újranyitása: a lista már tartalmazza
+        new Thread(() -> {
+            try {
+                org.json.JSONObject o = new org.json.JSONObject();
+                o.put("uri", uri.toString());
+                o.put("name", name);
+                o.put("time", System.currentTimeMillis());
+                if (!persisted) {
+                    java.io.File dir = new java.io.File(getFilesDir(), "recent");
+                    if (!dir.exists() && !dir.mkdirs()) return;
+                    java.io.File f = new java.io.File(dir, Integer.toHexString(uri.toString().hashCode()) + "_" + name.replaceAll("[\\\\/:*?\"<>|]", "_"));
+                    long n = 0;
+                    try (InputStream in = getContentResolver().openInputStream(uri); java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
+                        if (in == null) return;
+                        byte[] buf = new byte[65536];
+                        int r;
+                        while ((r = in.read(buf)) > 0) {
+                            n += r;
+                            if (n > COPY_MAX_BYTES) break;
+                            out.write(buf, 0, r);
+                        }
+                    }
+                    if (n > COPY_MAX_BYTES) { //noinspection ResultOfMethodCallIgnored
+                        f.delete();
+                        return; // túl nagy: nem tudjuk később újranyitni
+                    }
+                    o.put("copy", f.getPath());
+                }
+                putRecent(o);
+            } catch (Exception ignored) { }
+        }).start();
+    }
+
+    private void openRecent(String uriStr) {
+        org.json.JSONArray a = recentList();
+        for (int i = 0; i < a.length(); i++) {
+            org.json.JSONObject o = a.optJSONObject(i);
+            if (o == null || !o.optString("uri").equals(uriStr)) continue;
+            String copy = o.optString("copy", "");
+            Uri uri;
+            boolean writable;
+            if (!copy.isEmpty()) {
+                java.io.File f = new java.io.File(copy);
+                if (!f.exists()) break;
+                uri = Uri.fromFile(f);
+                writable = false;
+            } else {
+                uri = Uri.parse(uriStr);
+                try (InputStream in = getContentResolver().openInputStream(uri)) {
+                    if (in == null) throw new IOException();
+                } catch (Exception e) {
+                    break;
+                }
+                writable = canWrite(uri);
+            }
+            currentUri = copy.isEmpty() ? uri : null;
+            currentWritable = writable;
+            String token = "f" + (++tokenCounter);
+            fileTokens.put(token, uri);
+            try { o.put("time", System.currentTimeMillis()); } catch (Exception ignored) { }
+            putRecent(o);
+            js("window.__native.onFileOpened(" + q(token) + "," + q(o.optString("name")) + "," + writable + ")");
+            return;
+        }
+        js("window.__native.onRecentMissing && window.__native.onRecentMissing(" + q(uriStr) + ")");
+    }
+
+    private void removeRecentEntry(String uriStr) {
+        org.json.JSONArray old = recentList();
+        org.json.JSONArray a = new org.json.JSONArray();
+        for (int i = 0; i < old.length(); i++) {
+            org.json.JSONObject o = old.optJSONObject(i);
+            if (o != null && !o.optString("uri").equals(uriStr)) a.put(o);
+        }
+        if (!uriStr.isEmpty()) {
+            try { getContentResolver().releasePersistableUriPermission(Uri.parse(uriStr),
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION); } catch (Exception ignored) { }
+        }
+        storeRecent(a);
     }
 
     private void js(String code) {
@@ -441,6 +571,7 @@ public class MainActivity extends Activity {
                     if (!pendingSaveExport) {
                         currentUri = uri;
                         currentWritable = true;
+                        addRecent(uri, displayName(uri), true);
                     }
                     saved(true, displayName(uri), null);
                 } catch (Exception e) {
@@ -571,6 +702,27 @@ public class MainActivity extends Activity {
                 } catch (Exception e) {
                     js("window.__native.onSaved(false,'','Nem nyitható meg: " + "' + " + q(url) + ")");
                 }
+            });
+        }
+
+        @JavascriptInterface
+        public String getRecent() { return recentList().toString(); }
+
+        @JavascriptInterface
+        public void openRecent(String uri) { ui.post(() -> MainActivity.this.openRecent(uri)); }
+
+        @JavascriptInterface
+        public void removeRecent(String uri) { ui.post(() -> removeRecentEntry(uri)); }
+
+        @JavascriptInterface
+        public void clearRecent() {
+            ui.post(() -> {
+                org.json.JSONArray a = recentList();
+                for (int i = 0; i < a.length(); i++) {
+                    try { getContentResolver().releasePersistableUriPermission(Uri.parse(a.optJSONObject(i).optString("uri")),
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION); } catch (Exception ignored) { }
+                }
+                storeRecent(new org.json.JSONArray());
             });
         }
 

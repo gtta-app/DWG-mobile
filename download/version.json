@@ -1,6 +1,6 @@
 {
-  "version": "1.3.2",
-  "versionCode": 7,
+  "version": "1.3.3",
+  "versionCode": 8,
   "apk": "https://github.com/gtta-app/dwg-mobile/raw/main/download/dwg-mobile.apk",
-  "notes": "Rajzolás húzással: nem kell külön kezdőpontot megadni (vonal, vonallánc, téglalap, kör, mérés, terület)\nRétegek: a keresés megmarad réteg ki/bekapcsolásakor, a „Mind be/ki” a szűrt rétegekre vonatkozik\nFrissítés az alkalmazáson belül; a letöltött telepítőt frissítés után automatikusan törli"
+  "notes": "Legutóbbi rajzok az előlapon és a menüben, egy érintéssel újranyithatók\nRajzolás húzással, megmaradó rétegszűrő\nA frissítés telepítőjét frissítés után törli"
 }
