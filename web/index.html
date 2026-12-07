@@ -14,6 +14,7 @@
     <div id="title"><span id="fileName">Nincs megnyitott rajz</span><span id="dirty" hidden>●</span></div>
     <button class="ib" id="btnUndo" title="Visszavonás" data-icon="undo" disabled></button>
     <button class="ib" id="btnRedo" title="Újra" data-icon="redo" disabled></button>
+    <button class="ib" id="btnGps" title="Saját hely (GPS)" data-icon="gps"></button>
     <button class="ib" id="btnPhoto" title="Légifotó be/ki" data-icon="photo"></button>
     <button class="ib" id="btnExtents" title="Teljes nézet" data-icon="extents"></button>
     <button class="ib" id="btnLayers" title="Rétegek" data-icon="layers"></button>
@@ -31,6 +32,7 @@
       <p class="hint">Két ujjal: nagyítás és mozgatás · Koppintás: kijelölés · Hosszan nyomva + húzás: ablakos kijelölés</p>
     </div>
     <div id="coords"></div>
+    <div id="gpsInfo" hidden></div>
     <div id="attrib" hidden></div>
     <div id="toast" hidden></div>
     <div id="result" hidden><div id="resultText"></div><button class="ib small" id="resultClose" data-icon="close"></button></div>
@@ -41,6 +43,7 @@
     <div class="cmdrow">
       <input id="cmdInput" type="text" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="x,y  ·  @dx,dy  ·  @táv<szög">
       <button id="cmdEnter" class="small">OK</button>
+      <button id="cmdGps" class="small" hidden title="Pont a GPS pozícióra">GPS</button>
       <button id="cmdClose" class="small" hidden>Zár</button>
       <button id="cmdDone" class="small primary">Kész</button>
       <button id="cmdCancel" class="small">Mégse</button>
@@ -90,6 +93,7 @@
     <button data-menu="layers" data-icon="layers">Rétegek</button>
     <button data-menu="info" data-icon="info">Rajz adatai</button>
     <hr>
+    <button data-menu="gps" data-icon="gps">Saját hely (GPS) be/ki</button>
     <button data-menu="photo" data-icon="photo">Légifotó aláfestés be/ki</button>
     <button data-menu="earth" data-icon="globe">Megnyitás Google Earth-ben</button>
     <button data-menu="gmaps" data-icon="pin">Megnyitás Google Térképen (műhold)</button>

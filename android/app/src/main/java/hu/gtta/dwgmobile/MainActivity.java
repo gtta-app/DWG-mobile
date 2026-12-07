@@ -52,6 +52,24 @@ public class MainActivity extends Activity {
     private String pendingSaveMime = null;
     private String pendingSaveFormat = null;
     private boolean pendingSaveExport = false;
+    private static final int REQ_LOCATION = 77;
+    private String geoOrigin = null;
+    private android.webkit.GeolocationPermissions.Callback geoCallback = null;
+
+    private boolean hasLocationPermission() {
+        return checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                || checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == REQ_LOCATION && geoCallback != null) {
+            geoCallback.invoke(geoOrigin, hasLocationPermission(), false);
+            geoCallback = null;
+            geoOrigin = null;
+        }
+    }
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
@@ -90,6 +108,7 @@ public class MainActivity extends Activity {
         ws.setBuiltInZoomControls(false);
         ws.setMediaPlaybackRequiresUserGesture(true);
         ws.setTextZoom(100);
+        ws.setGeolocationEnabled(true);
 
         web.setWebViewClient(new WebViewClient() {
             @Override
@@ -106,6 +125,19 @@ public class MainActivity extends Activity {
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onGeolocationPermissionsShowPrompt(String origin, android.webkit.GeolocationPermissions.Callback callback) {
+                if (hasLocationPermission()) {
+                    callback.invoke(origin, true, false);
+                } else {
+                    geoOrigin = origin;
+                    geoCallback = callback;
+                    requestPermissions(new String[]{
+                            android.Manifest.permission.ACCESS_FINE_LOCATION,
+                            android.Manifest.permission.ACCESS_COARSE_LOCATION}, REQ_LOCATION);
+                }
+            }
+
             @Override
             public boolean onConsoleMessage(ConsoleMessage m) {
                 android.util.Log.d("DwgMobile", m.message() + " (" + m.sourceId() + ":" + m.lineNumber() + ")");

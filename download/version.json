@@ -1,6 +1,6 @@
 {
-  "version": "1.2.0",
-  "versionCode": 4,
+  "version": "1.3.0",
+  "versionCode": 5,
   "apk": "https://github.com/gtta-app/dwg-mobile/raw/main/download/dwg-mobile.apk",
-  "notes": "Nyomvonal exportálása KML-be, rétegválasztással\nKML megnyitása Google Earth-ben, megosztás, mentés fájlba\nGoogle Térkép: importálás My Maps-be"
+  "notes": "GPS helymeghatározás: saját pozíció a rajzon (EOV), pontossági kör, követés\nPont / vonal pont felvétele a GPS pozícióra (GPS gomb a parancssorban)\nNyomvonal exportálása KML-be"
 }

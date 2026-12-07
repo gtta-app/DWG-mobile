@@ -10,7 +10,7 @@ import { aciToRgb, rgbCss, COMMON_COLORS } from './aci.js';
 import { polygonArea, polylineLength } from './geom.js';
 import { applyIcons, icon } from './icons.js';
 import { Basemap, SOURCES, viewCenterWgs } from './basemap.js';
-import { looksLikeEov } from './proj.js';
+import { looksLikeEov, wgsToEov } from './proj.js';
 import { buildKml } from './kml.js';
 import { APP_VERSION, APP_VERSION_CODE, UPDATE_REPO, UPDATE_BRANCH } from './version.js';
 
@@ -801,6 +801,7 @@ $('#cmdInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.p
 
 // ---------------- overlay rajzolás ----------------
 R.overlayDraw = (ctx) => {
+  drawGps(ctx);
   // mérési jelölők
   if (S.measureMarks) {
     ctx.save(); ctx.strokeStyle = '#ffd36a'; ctx.lineWidth = 2;
@@ -990,6 +991,7 @@ stage.addEventListener('pointermove', (e) => {
       if (Math.hypot(x - gesture.x, y - gesture.y) > 8) {
         clearTimeout(lpTimer);
         gesture = { kind: 'pan', last: gesture.last };
+        if (S.gps && S.gps.follow) { S.gps.follow = false; updateGpsBtn(); }
       } else break;
     }
     // falls through
@@ -1496,6 +1498,97 @@ function openGoogle(kind) {
   }
 }
 
+// ---------------- GPS helymeghatározás ----------------
+function updateGpsBtn() {
+  const b = $('#btnGps');
+  b.classList.toggle('on', !!S.gps);
+  b.classList.toggle('follow', !!(S.gps && S.gps.follow));
+  $('#cmdGps').hidden = !(S.gps && S.gps.pos);
+  const el = $('#gpsInfo');
+  if (!S.gps) { el.hidden = true; return; }
+  el.hidden = false;
+  const p = S.gps.pos;
+  el.textContent = p ? `GPS ±${p.acc < 10 ? p.acc.toFixed(1) : Math.round(p.acc)} m · EOV ${p.x.toFixed(1)}, ${p.y.toFixed(1)}` : 'GPS: helymeghatározás…';
+}
+function gpsStop() {
+  if (S.gps && S.gps.watchId != null) navigator.geolocation.clearWatch(S.gps.watchId);
+  S.gps = null; updateGpsBtn(); R.renderOverlay();
+}
+function gpsCenter() {
+  const p = S.gps && S.gps.pos; if (!p) return;
+  if (R.view.s < 0.5) R.view.s = 2; // kb. 1:500-as nézet, ha nagyon ki volt zoomolva
+  R.view.cx = p.x; R.view.cy = p.y;
+  requestRender();
+}
+function gpsStart() {
+  if (!navigator.geolocation) { modal('GPS', '<p>Ezen az eszközön nem érhető el helymeghatározás.</p>', [{ label: 'OK', value: 1 }]); return; }
+  if (!S.dw) { toast('Előbb nyiss meg egy rajzot.'); return; }
+  if (!drawingIsEov()) {
+    modal('GPS', '<p>A pozíció megjelenítéséhez a rajznak EOV (EPSG:23700) koordinátákban kell lennie, ez a rajz nem annak tűnik.</p>', [{ label: 'OK', value: 1 }]);
+    return;
+  }
+  S.gps = { follow: true, pos: null, first: true };
+  const g = S.gps;
+  updateGpsBtn();
+  g.watchId = navigator.geolocation.watchPosition((pos) => {
+    if (S.gps !== g) return;
+    const c = pos.coords;
+    const [x, y] = wgsToEov(c.longitude, c.latitude);
+    g.stale = false;
+    g.pos = { x, y, acc: c.accuracy || 0, lon: c.longitude, lat: c.latitude, heading: Number.isFinite(c.heading) && c.speed > 0.5 ? c.heading : null, t: pos.timestamp };
+    updateGpsBtn();
+    if (g.first) {
+      g.first = false;
+      const ext = S.dw.extents(true);
+      if (ext && (x < ext[0] - 5000 || x > ext[2] + 5000 || y < ext[1] - 5000 || y > ext[3] + 5000)) toast('A pozíciód kívül esik a rajz területén.', 4000);
+    }
+    if (g.follow) gpsCenter(); else R.renderOverlay();
+  }, (err) => {
+    if (S.gps !== g) return;
+    const msg = err.code === 1 ? 'Nincs engedély a helymeghatározáshoz. Engedélyezd a Beállítások → Alkalmazások → DWG Mobile → Engedélyek → Hely alatt.'
+      : err.code === 3 ? 'Nem sikerült pozíciót kapni (időtúllépés). Kapcsold be a helymeghatározást, és menj szabad ég alá.'
+      : 'A helymeghatározás nem érhető el. Kapcsold be a telefon helymeghatározását (GPS).';
+    if (err.code !== 1 && g.pos) { g.stale = true; $('#gpsInfo').textContent = 'GPS jel gyenge – utolsó ismert pozíció'; return; } // átmeneti jelvesztés
+    gpsStop();
+    modal('GPS', `<p>${esc(msg)}</p>`, [{ label: 'OK', value: 1 }]);
+  }, { enableHighAccuracy: true, maximumAge: 2000, timeout: 30000 });
+}
+function gpsToggle() {
+  if (!S.gps) { gpsStart(); return; }
+  if (!S.gps.follow) { S.gps.follow = true; updateGpsBtn(); gpsCenter(); return; }
+  gpsStop();
+}
+function drawGps(ctx) {
+  const p = S.gps && S.gps.pos; if (!p) return;
+  const [x, y] = R.toScreen(p.x, p.y);
+  const r = p.acc * R.view.s;
+  ctx.save();
+  if (r > 10) {
+    ctx.beginPath(); ctx.arc(x, y, Math.min(r, 4000), 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(66,133,244,.15)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(66,133,244,.6)'; ctx.lineWidth = 1; ctx.stroke();
+  }
+  if (p.heading != null) {
+    // EOV-ban az észak felfelé mutat (a meridiánkonvergencia itt elhanyagolható)
+    const a = p.heading * Math.PI / 180;
+    ctx.save(); ctx.translate(x, y); ctx.rotate(a);
+    ctx.beginPath(); ctx.moveTo(0, -22); ctx.lineTo(8, -8); ctx.lineTo(-8, -8); ctx.closePath();
+    ctx.fillStyle = '#4285f4'; ctx.fill();
+    ctx.restore();
+  }
+  ctx.beginPath(); ctx.arc(x, y, 8, 0, Math.PI * 2);
+  ctx.fillStyle = '#4285f4'; ctx.fill();
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.5; ctx.stroke();
+  ctx.restore();
+}
+$('#btnGps').onclick = gpsToggle;
+$('#cmdGps').onclick = () => {
+  const p = S.gps && S.gps.pos;
+  if (!p) { toast('Még nincs GPS pozíció.'); return; }
+  if (p.acc > 20) toast(`Figyelem: a GPS pontossága csak ±${Math.round(p.acc)} m.`, 3500);
+  toolPoint([p.x, p.y]);
+};
+
 // ---------------- KML export (nyomvonal) ----------------
 function shareBytes(bytes, name, mime, action) {
   if (native && native.shareCommit) {
@@ -1633,7 +1726,7 @@ $('#drawer').addEventListener('click', async (e) => {
   if (e.target.id === 'drawer') { $('#drawer').hidden = true; return; }
   const b = e.target.closest('[data-menu]'); if (!b) return;
   $('#drawer').hidden = true;
-  const needDw = ['save', 'saveas', 'search', 'layers', 'info', 'kml'];
+  const needDw = ['save', 'saveas', 'search', 'layers', 'info', 'kml', 'gps'];
   if (needDw.includes(b.dataset.menu) && !S.dw) { toast('Nincs megnyitott rajz.'); return; }
   switch (b.dataset.menu) {
     case 'open': if (await guardDirty()) { S.dirty = false; updateTitle(); openFile(); } break;
@@ -1650,6 +1743,7 @@ $('#drawer').addEventListener('click', async (e) => {
     case 'earth': openGoogle('earth'); break;
     case 'gmaps': openGoogle('maps'); break;
     case 'kml': showKmlExport(); break;
+    case 'gps': gpsToggle(); break;
     case 'update': checkUpdate(false); break;
   }
 });

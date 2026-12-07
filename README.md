@@ -16,6 +16,7 @@ a régi fölé telepíteni – vagy az alkalmazásban: **Menü → Frissítés k
 - Rétegek: be/ki, izolálás, szín, aktuális réteg, új réteg.
 - Légifotó aláfestés EOV (EPSG:23700) rajzokhoz egy gombnyomásra: Esri műholdkép (kulcs nélkül), Google műholdkép (saját Map Tiles API kulccsal), OpenStreetMap. Átlátszóság állítható.
 - Megnyitás Google Earth-ben / Google Térképen (műhold nézet) az aktuális nézet helyén.
+- GPS helymeghatározás (felső sáv célkereszt gombja): saját pozíció EOV rajzon, pontossági körrel és haladási iránnyal. 1. érintés: be + követés; elhúzás után érintés: újra középre; követés közben érintés: ki. Rajzoló eszközöknél a parancssor „GPS” gombja a pontot az aktuális pozícióra teszi.
 - Nyomvonal exportálása KML-be (Menü → Nyomvonal exportálása KML-be…): választható rétegek vagy csak a kijelölt elemek, blokkok pontként (attribútumokkal), EOV → WGS84 átszámítás. Megnyitás Google Earth-ben, megosztás, mentés fájlba. A Google Térkép app KML-t közvetlenül nem nyit meg: a My Maps-be (google.com/maps/d) importálva a Térkép appban a Mentett → Térképek alatt jelenik meg.
 - Frissítés keresése: az alkalmazás naponta egyszer magától is ellenőrzi.
 - Mentés: DXF (veszteségmentes – az eredeti fájl minden adata megmarad) vagy DWG (2000–2018).
