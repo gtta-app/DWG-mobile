@@ -149,6 +149,7 @@ public class MainActivity extends Activity {
         });
         web.addJavascriptInterface(new Bridge(), "AndroidBridge");
         web.loadUrl(BASE + "www/index.html");
+        cleanupCache();
         handleIntent(getIntent());
     }
 
@@ -290,6 +291,23 @@ public class MainActivity extends Activity {
             o.write(data);
             o.flush();
         }
+    }
+
+    /** Induláskor: a frissítés telepítője (a frissítés után már nem kell) és a régi megosztott fájlok törlése. */
+    private void cleanupCache() {
+        new Thread(() -> {
+            java.io.File dir = new java.io.File(getCacheDir(), "share");
+            java.io.File[] files = dir.listFiles();
+            if (files == null) return;
+            long now = System.currentTimeMillis();
+            for (java.io.File f : files) {
+                boolean apk = f.getName().toLowerCase().endsWith(".apk");
+                if (apk || now - f.lastModified() > 24L * 3600 * 1000) {
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                }
+            }
+        }).start();
     }
 
     // ---------------- frissítés telepítése az alkalmazáson belül ----------------
