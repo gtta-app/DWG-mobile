@@ -1,0 +1,1485 @@
+// CAD Néző – fő alkalmazás
+import { decodeDxfBytes, parseDxf, writeDxf, encodeText, isBinaryDxf, isDwg, NEW_DRAWING_DXF, getStr } from './dxf.js';
+import { Drawing, entType, rawAci, K_TEXT } from './model.js';
+import { Renderer } from './render.js';
+import {
+  transformEntity, moveMatrix, rotateMatrix, snapshot, restore, cloneEntity, setLayer, setColor,
+  textOf, setText, attributes, grips, MOVABLE, COPYABLE,
+} from './edit.js';
+import { aciToRgb, rgbCss, COMMON_COLORS } from './aci.js';
+import { polygonArea, polylineLength } from './geom.js';
+import { applyIcons, icon } from './icons.js';
+
+const $ = (s) => document.querySelector(s);
+const native = window.AndroidBridge || null;
+
+// ---------------- állapot ----------------
+const S = {
+  dw: null,
+  file: null, // { name, format: 'dxf'|'dwg', encoding, dwgVersion, canOverwrite }
+  dirty: false,
+  undo: [], redo: [],
+  tool: null,
+  toolName: 'select',
+  snap: true, ortho: false, multi: false,
+  cursorOffset: 70,
+  measureMarks: null,
+  settings: { light: false, cursorOffset: 70, textHeight: 0 },
+};
+try { Object.assign(S.settings, JSON.parse(localStorage.getItem('cadSettings') || '{}')); } catch (_) {}
+S.cursorOffset = S.settings.cursorOffset;
+
+const R = new Renderer($('#cv'), $('#ov'));
+R.light = !!S.settings.light;
+document.body.classList.toggle('light', R.light);
+
+// ---------------- segédek ----------------
+function saveSettings() { localStorage.setItem('cadSettings', JSON.stringify(S.settings)); }
+
+let toastTimer = 0;
+function toast(msg, ms = 2600) {
+  const t = $('#toast');
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, ms);
+}
+function busy(msg) { $('#busyText').textContent = msg || 'Kérlek várj…'; $('#busy').hidden = !msg; }
+function fmt(v, d = 3) { return Number.isFinite(v) ? (Math.round(v * 10 ** d) / 10 ** d).toLocaleString('hu-HU', { maximumFractionDigits: d }) : '–'; }
+function fmtC(v) { return Number.isFinite(v) ? v.toFixed(3) : '–'; }
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+const nextFrame = () => new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
+
+const TYPE_HU = {
+  LINE: 'Vonal', LWPOLYLINE: 'Vonallánc', POLYLINE: 'Vonallánc (régi)', CIRCLE: 'Kör', ARC: 'Ív', ELLIPSE: 'Ellipszis',
+  SPLINE: 'Spline', TEXT: 'Szöveg', MTEXT: 'Többsoros szöveg', INSERT: 'Blokk', POINT: 'Pont', HATCH: 'Sraffozás',
+  DIMENSION: 'Méretezés', SOLID: 'Kitöltött felület', TRACE: 'Sáv', '3DFACE': '3D lap', LEADER: 'Mutatóvonal',
+  MLEADER: 'Többszörös mutató', MULTILEADER: 'Többszörös mutató', XLINE: 'Szerkesztővonal', RAY: 'Sugár', IMAGE: 'Kép', WIPEOUT: 'Takarás',
+};
+
+// ---------------- modális ablakok ----------------
+function modal(title, bodyHtml, buttons) {
+  return new Promise(resolve => {
+    $('#modalTitle').textContent = title;
+    $('#modalBody').innerHTML = bodyHtml;
+    const bw = $('#modalButtons');
+    bw.innerHTML = '';
+    for (const b of buttons) {
+      const el = document.createElement('button');
+      el.textContent = b.label;
+      if (b.primary) el.className = 'primary';
+      if (b.danger) el.className = 'danger';
+      el.onclick = () => { close(b.value); };
+      bw.appendChild(el);
+    }
+    const m = $('#modal');
+    m.hidden = false;
+    S.modalClose = () => close(undefined);
+    function close(v) { m.hidden = true; S.modalClose = null; resolve(v); }
+    const first = m.querySelector('input,textarea');
+    if (first) setTimeout(() => { first.focus(); if (first.select) first.select(); }, 50);
+    m.querySelectorAll('[data-choice]').forEach(el => el.addEventListener('click', () => close(el.dataset.choice)));
+  });
+}
+async function confirmBox(title, msg, okLabel = 'Igen') {
+  const r = await modal(title, `<p>${msg}</p>`, [{ label: 'Mégse', value: false }, { label: okLabel, value: true, primary: true }]);
+  return !!r;
+}
+async function promptBox(title, label, def = '', multiline = false) {
+  const field = multiline ? `<textarea id="pbox">${esc(def)}</textarea>` : `<input id="pbox" style="width:100%" value="${esc(def)}">`;
+  const r = await modal(title, `<p class="muted">${label}</p>${field}`, [{ label: 'Mégse', value: null }, { label: 'OK', value: 'ok', primary: true }]);
+  if (r !== 'ok') return null;
+  return $('#pbox') ? $('#pbox').value : null;
+}
+
+// ---------------- alsó panel ----------------
+function openSheet(title, html, onMount) {
+  $('#sheetTitle').textContent = title;
+  $('#sheetBody').innerHTML = html;
+  $('#sheet').hidden = false;
+  applyIcons($('#sheetBody'));
+  S.sheetName = title;
+  if (onMount) onMount($('#sheetBody'));
+}
+function closeSheet() { $('#sheet').hidden = true; S.sheetName = null; }
+$('#sheetClose').onclick = closeSheet;
+$('#sheet').addEventListener('pointerdown', (e) => { if (e.target.id === 'sheet') closeSheet(); });
+
+// ---------------- rajz betöltése ----------------
+const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+let wid = 0;
+const wpending = new Map();
+worker.onmessage = (e) => { const p = wpending.get(e.data.id); if (p) { wpending.delete(e.data.id); p(e.data); } };
+worker.onerror = (e) => { for (const [, p] of wpending) p({ ok: false, error: e.message || 'Worker hiba' }); wpending.clear(); };
+function work(msg, transfer) {
+  return new Promise(res => { const id = ++wid; wpending.set(id, res); worker.postMessage({ ...msg, id }, transfer || []); });
+}
+
+async function loadBytes(bytes, name, extra = {}) {
+  if (!(await guardDirty())) return;
+  busy('Rajz beolvasása…');
+  await nextFrame();
+  try {
+    let text, encoding = 'utf-8', format = 'dxf', dwgVersion = null, engine = null;
+    if (isDwg(bytes)) {
+      format = 'dwg';
+      busy('DWG átalakítása…');
+      const r = await work({ cmd: 'dwg2dxf', bytes }, []);
+      if (!r.ok) throw new Error('A DWG fájl nem olvasható: ' + r.error);
+      engine = r.engine;
+      if (r.text != null) { text = r.text; dwgVersion = r.version; }
+      else { const d = decodeDxfBytes(new Uint8Array(r.bytes)); text = d.text; }
+      const m = /\$ACADVER\s*\r?\n\s*1\s*\r?\n\s*(AC\d+)/.exec(text.slice(0, 5000));
+      if (m) { dwgVersion = dwgVersion || m[1]; }
+      const d2 = /\$DWGCODEPAGE\s*\r?\n\s*3\s*\r?\n\s*(\S+)/.exec(text.slice(0, 20000));
+      encoding = 'utf-8';
+      if (dwgVersion && dwgVersion < 'AC1021' && d2) {
+        const cp = d2[1].toUpperCase();
+        encoding = cp.startsWith('ANSI_') ? 'windows-' + cp.slice(5) : 'windows-1252';
+      }
+    } else if (isBinaryDxf(bytes)) {
+      busy('Bináris DXF átalakítása…');
+      const r = await work({ cmd: 'bindxf2dxf', bytes });
+      if (!r.ok) throw new Error('A bináris DXF nem olvasható: ' + r.error);
+      text = r.text;
+    } else {
+      const d = decodeDxfBytes(bytes);
+      text = d.text; encoding = d.encoding;
+      if (!/\bSECTION\b/.test(text.slice(0, 2000)) && !/\bEOF\b/.test(text.slice(-200))) {
+        throw new Error('Ez nem DXF vagy DWG fájl.');
+      }
+    }
+    busy('Rajz feldolgozása…');
+    await nextFrame();
+    const doc = parseDxf(text);
+    const dw = new Drawing(doc, {});
+    setDrawing(dw, { name, format, encoding, dwgVersion, engine, canOverwrite: !!extra.canOverwrite });
+    const n = dw.entities.length;
+    toast(`${name} – ${n.toLocaleString('hu-HU')} elem${engine && engine !== 'acad-ts' ? ' (' + engine + ')' : ''}`);
+  } catch (e) {
+    console.error(e);
+    busy(null);
+    await modal('Hiba a megnyitáskor', `<p>${esc(e.message || e)}</p>`, [{ label: 'OK', value: 1, primary: true }]);
+  } finally {
+    busy(null);
+  }
+}
+
+function setDrawing(dw, file) {
+  S.dw = dw;
+  S.file = file;
+  S.undo = []; S.redo = [];
+  S.dirty = false;
+  S.measureMarks = null;
+  $('#result').hidden = true;
+  $('#welcome').hidden = true;
+  R.setDrawing(dw);
+  R.resize();
+  R.zoomExtents();
+  setTool('select');
+  updateTitle();
+  updateUndoButtons();
+  updateSelection();
+  R.render();
+}
+
+function updateTitle() {
+  $('#fileName').textContent = S.file ? S.file.name : 'Nincs megnyitott rajz';
+  $('#dirty').hidden = !S.dirty;
+  if (native && native.setDirty) native.setDirty(!!S.dirty);
+}
+
+async function guardDirty() {
+  if (!S.dirty) return true;
+  return confirmBox('Nem mentett módosítások', 'A rajz módosításai nincsenek elmentve. Biztosan folytatod mentés nélkül?', 'Folytatás');
+}
+
+async function newDrawing() {
+  if (!(await guardDirty())) return;
+  S.dirty = false;
+  const doc = parseDxf(NEW_DRAWING_DXF);
+  const dw = new Drawing(doc, {});
+  setDrawing(dw, { name: 'uj_rajz.dxf', format: 'dxf', encoding: 'windows-1250', canOverwrite: false, isNew: true });
+  R.zoomTo([0, 0, 100, 100]);
+  R.render();
+}
+
+// Fájl megnyitása
+function openFile() {
+  if (native) { native.openFile(); return; }
+  const fi = $('#fileInput');
+  fi.value = '';
+  fi.click();
+}
+$('#fileInput').addEventListener('change', async () => {
+  const f = $('#fileInput').files[0];
+  if (!f) return;
+  const buf = new Uint8Array(await f.arrayBuffer());
+  loadBytes(buf, f.name, { canOverwrite: false });
+});
+
+// Natív híd visszahívásai
+window.__native = {
+  async onFileOpened(token, name, writable) {
+    busy('Fájl beolvasása…');
+    try {
+      const resp = await fetch('/__file/' + encodeURIComponent(token));
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const buf = new Uint8Array(await resp.arrayBuffer());
+      busy(null);
+      await loadBytes(buf, name || 'rajz', { canOverwrite: !!writable });
+    } catch (e) {
+      busy(null);
+      modal('Hiba', `<p>A fájl nem olvasható: ${esc(e.message)}</p>`, [{ label: 'OK', value: 1 }]);
+    }
+  },
+  onSaved(ok, name, msg) {
+    busy(null);
+    if (ok) {
+      if (S.pendingSave) {
+        const ps = S.pendingSave;
+        if (ps.markClean) { S.dirty = false; }
+        if (name && ps.rename) { S.file.name = name; S.file.format = ps.format; S.file.canOverwrite = true; S.file.isNew = false; if (ps.format === 'dwg') S.file.dwgVersion = ps.version; }
+        updateTitle();
+      }
+      toast('Mentve: ' + (name || ''));
+    } else if (msg !== 'cancel') {
+      modal('Mentési hiba', `<p>${esc(msg || 'Ismeretlen hiba')}</p>`, [{ label: 'OK', value: 1 }]);
+    }
+    S.pendingSave = null;
+  },
+  onBack() {
+    if (!$('#modal').hidden) { if (S.modalClose) S.modalClose(); return true; }
+    if (!$('#busy').hidden) return true;
+    if (!$('#drawer').hidden) { $('#drawer').hidden = true; return true; }
+    if (!$('#sheet').hidden) { closeSheet(); return true; }
+    if (S.toolName !== 'select') { setTool('select'); return true; }
+    if (R.selected.size) { clearSelection(); return true; }
+    if (S.dirty) {
+      confirmBox('Kilépés', 'A módosítások nincsenek elmentve. Kilépsz mentés nélkül?', 'Kilépés').then(ok => { if (ok && native) native.exitApp(); });
+      return true;
+    }
+    return false;
+  },
+};
+
+// ---------------- mentés ----------------
+function b64FromBytes(bytes) {
+  let s = '';
+  const CH = 0x8000;
+  for (let i = 0; i < bytes.length; i += CH) s += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
+  return btoa(s);
+}
+
+function deliver(bytes, name, mime, mode) {
+  if (native) {
+    native.saveBegin();
+    const CH = 3 * 256 * 1024; // 768 KB nyers adat darabonként
+    for (let i = 0; i < bytes.length; i += CH) native.saveChunk(b64FromBytes(bytes.subarray(i, i + CH)));
+    native.saveCommit(mode, name, mime);
+    return;
+  }
+  const blob = new Blob([bytes], { type: mime });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  window.__native.onSaved(true, name, '');
+}
+
+function dxfBytes() {
+  S.dw.prepareSave();
+  const text = writeDxf(S.dw.doc);
+  return encodeText(text, S.file.encoding || 'utf-8');
+}
+
+function baseName() { return (S.file.name || 'rajz').replace(/\.(dxf|dwg)$/i, ''); }
+
+const DWG_VERSIONS = [
+  ['AC1032', 'AutoCAD 2018–2025'], ['AC1027', 'AutoCAD 2013–2017'], ['AC1024', 'AutoCAD 2010–2012'],
+  ['AC1021', 'AutoCAD 2007–2009'], ['AC1018', 'AutoCAD 2004–2006'], ['AC1015', 'AutoCAD 2000–2002'],
+];
+
+async function saveDxf(mode) {
+  busy('DXF mentése…'); await nextFrame();
+  try {
+    const bytes = dxfBytes();
+    const name = mode === 'overwrite' ? S.file.name : baseName() + '.dxf';
+    S.pendingSave = { markClean: true, rename: true, format: 'dxf' };
+    deliver(bytes, name, 'application/dxf', mode);
+  } catch (e) { busy(null); modal('Mentési hiba', `<p>${esc(e.message)}</p>`, [{ label: 'OK', value: 1 }]); }
+}
+
+async function saveDwg(mode, version) {
+  busy('DWG készítése…'); await nextFrame();
+  try {
+    const bytes = dxfBytes();
+    const r = await work({ cmd: 'dxf2dwg', bytes, version }, [bytes.buffer]);
+    if (!r.ok) throw new Error('DWG írási hiba: ' + r.error);
+    const name = mode === 'overwrite' ? S.file.name : baseName() + '.dwg';
+    S.pendingSave = { markClean: true, rename: true, format: 'dwg', version };
+    deliver(new Uint8Array(r.bytes), name, 'application/acad', mode);
+  } catch (e) { busy(null); modal('Mentési hiba', `<p>${esc(e.message)}</p>`, [{ label: 'OK', value: 1 }]); }
+}
+
+function defaultDwgVersion() {
+  const v = (S.file && S.file.dwgVersion) || (S.dw && S.dw.version) || 'AC1027';
+  if (DWG_VERSIONS.some(x => x[0] === v)) return v;
+  return v < 'AC1015' ? 'AC1015' : 'AC1032';
+}
+
+async function saveQuick() {
+  if (!S.dw) return;
+  if (S.file.canOverwrite && !S.file.isNew) {
+    if (S.file.format === 'dwg') return saveDwg('overwrite', defaultDwgVersion());
+    return saveDxf('overwrite');
+  }
+  return saveAs();
+}
+
+async function saveAs() {
+  if (!S.dw) return;
+  const dv = defaultDwgVersion();
+  const opts = DWG_VERSIONS.map(([v, l]) => `<option value="${v}" ${v === dv ? 'selected' : ''}>${l} (${v})</option>`).join('');
+  const r = await modal('Mentés másként', `
+    <button class="choice" data-choice="dxf">DXF fájlként<small>Veszteségmentes: a rajz minden adata megmarad. Ajánlott.</small></button>
+    <button class="choice" data-choice="dwg">DWG fájlként<small>Átalakítás DXF-ből – összetett objektumok egyszerűsödhetnek.</small></button>
+    <div class="row"><label>DWG verzió</label><select id="dwgVer">${opts}</select></div>`,
+  [{ label: 'Mégse', value: null }]);
+  if (r === 'dxf') return saveDxf('saveas');
+  if (r === 'dwg') return saveDwg('saveas', (document.getElementById('dwgVer') || {}).value || dv);
+}
+
+// ---------------- visszavonás ----------------
+function beginOp(ents, opts = {}) {
+  return { label: opts.label || '', items: ents.map(e => ({ ent: e, before: snapshot(e) })), tablesBefore: opts.tables ? S.dw.tables.pairs.map(p => p.slice()) : null, blockEnts: [] };
+}
+function commitOp(op, extraEnts = []) {
+  for (const e of extraEnts) if (!op.items.some(it => it.ent === e)) op.items.push({ ent: e, before: null });
+  for (const it of op.items) it.after = snapshot(it.ent);
+  if (op.tablesBefore) op.tablesAfter = S.dw.tables.pairs.map(p => p.slice());
+  S.undo.push(op);
+  if (S.undo.length > 200) S.undo.shift();
+  S.redo = [];
+  S.dirty = true;
+  updateTitle();
+  updateUndoButtons();
+}
+function applyTables(pairsCopy) {
+  S.dw.tables.pairs = pairsCopy.map(p => p.slice());
+  S.dw.layers.clear();
+  S.dw.readTables();
+}
+function refreshEnts(ents) {
+  const dw = S.dw;
+  let blocksChanged = false;
+  for (const e of ents) if (!dw.entities.includes(e)) blocksChanged = true;
+  if (blocksChanged) {
+    dw.blockCache.clear();
+    for (const e of dw.entities) if (entType(e) === 'DIMENSION') dw.derive(e);
+  }
+  for (const e of ents) if (dw.entities.includes(e)) dw.derive(e);
+  R.update(dw.entities.filter(e => ents.includes(e) || (blocksChanged && entType(e) === 'DIMENSION')));
+}
+function undoRedo(isUndo) {
+  const st = isUndo ? S.undo : S.redo;
+  const op = st.pop();
+  if (!op) return;
+  for (const it of op.items) {
+    const snap = isUndo ? it.before : it.after;
+    if (snap) restore(it.ent, snap);
+    else it.ent.deleted = true; // új entitás visszavonása
+  }
+  const t = isUndo ? op.tablesBefore : op.tablesAfter;
+  if (t) applyTables(t);
+  (isUndo ? S.redo : S.undo).push(op);
+  refreshEnts(op.items.map(i => i.ent));
+  for (const e of [...R.selected]) if (e.deleted) R.selected.delete(e);
+  S.dirty = true;
+  updateTitle(); updateUndoButtons(); updateSelection();
+  R.render();
+  toast((isUndo ? 'Visszavonva' : 'Újra') + (op.label ? ': ' + op.label : ''), 1400);
+}
+function updateUndoButtons() {
+  $('#btnUndo').disabled = !S.undo.length;
+  $('#btnRedo').disabled = !S.redo.length;
+}
+
+// ---------------- kijelölés ----------------
+function clearSelection() { R.selected.clear(); updateSelection(); R.renderOverlay(); }
+function updateSelection() {
+  const n = R.selected.size;
+  $('#selbar').hidden = !n || S.toolName !== 'select';
+  $('#toolbar').hidden = n > 0 && S.toolName === 'select';
+  $('#selCount').textContent = n + ' kijelölve';
+  updateGrips();
+}
+function updateGrips() {
+  S.grips = [];
+  if (R.selected.size === 1 && S.toolName === 'select') {
+    const e = [...R.selected][0];
+    S.grips = grips(e);
+  }
+}
+
+// ---------------- eszközök ----------------
+function lastPt(tool) { return tool.pts.length ? tool.pts[tool.pts.length - 1] : null; }
+
+function defaultTextHeight() {
+  if (S.settings.textHeight > 0) return S.settings.textHeight;
+  const h = 18 / R.view.s;
+  const p = Math.pow(10, Math.floor(Math.log10(h)));
+  return Math.round(h / p) * p;
+}
+
+const TOOLS = {
+  select: null,
+  line: () => ({
+    pts: [], prompt() { return this.pts.length ? 'Következő pont (Kész a befejezéshez):' : 'Vonal első pontja:'; },
+    onPoint(p) {
+      const l = lastPt(this);
+      if (l) {
+        const op = beginOp([]);
+        const e = S.dw.makeLine(l[0], l[1], p[0], p[1]);
+        R.update([e]); commitOp(op, [e]); R.render();
+      }
+      this.pts.push(p);
+    },
+    preview(ctx, cur) { rubber(ctx, lastPt(this), cur); },
+    canClose: () => false,
+  }),
+  pline: () => ({
+    pts: [], closable: true, prompt() { return this.pts.length < 2 ? 'Vonallánc pontja:' : 'Következő pont (Kész / Zár):'; },
+    onPoint(p) { this.pts.push(p); },
+    preview(ctx, cur) { drawPts(ctx, this.pts, false); rubber(ctx, lastPt(this), cur); },
+    finish(closed) {
+      if (this.pts.length < 2) return;
+      const op = beginOp([]);
+      const e = S.dw.makePolyline(this.pts.flat(), !!closed);
+      R.update([e]); commitOp(op, [e]); R.render();
+      this.pts = [];
+    },
+  }),
+  rect: () => ({
+    pts: [], prompt() { return this.pts.length ? 'Szemközti sarok:' : 'Téglalap első sarka:'; },
+    onPoint(p) {
+      if (!this.pts.length) { this.pts.push(p); return; }
+      const a = this.pts[0];
+      const op = beginOp([]);
+      const e = S.dw.makePolyline([a[0], a[1], p[0], a[1], p[0], p[1], a[0], p[1]], true);
+      R.update([e]); commitOp(op, [e]); R.render();
+      this.pts = [];
+    },
+    preview(ctx, cur) {
+      if (!this.pts.length || !cur) return;
+      const a = this.pts[0];
+      drawPts(ctx, [a, [cur[0], a[1]], cur, [a[0], cur[1]]], true);
+    },
+  }),
+  circle: () => ({
+    pts: [], prompt() { return this.pts.length ? 'Sugár (pont vagy szám):' : 'Kör középpontja:'; },
+    onPoint(p) {
+      if (!this.pts.length) { this.pts.push(p); return; }
+      const c = this.pts[0];
+      this.make(Math.hypot(p[0] - c[0], p[1] - c[1]));
+    },
+    make(r) {
+      const c = this.pts[0];
+      if (!(r > 0)) return;
+      const op = beginOp([]);
+      const e = S.dw.makeCircle(c[0], c[1], r);
+      R.update([e]); commitOp(op, [e]); R.render();
+      this.pts = [];
+    },
+    onNumber(v) { if (this.pts.length) { this.make(v); return true; } return false; },
+    preview(ctx, cur) {
+      if (!this.pts.length || !cur) return;
+      const c = this.pts[0];
+      const [sx, sy] = R.toScreen(c[0], c[1]);
+      ctx.beginPath(); ctx.arc(sx, sy, Math.hypot(cur[0] - c[0], cur[1] - c[1]) * R.view.s, 0, Math.PI * 2); ctx.stroke();
+      rubber(ctx, c, cur);
+    },
+  }),
+  arc: () => ({
+    pts: [], prompt() { return ['Ív kezdőpontja:', 'Ív egy közbenső pontja:', 'Ív végpontja:'][this.pts.length]; },
+    onPoint(p) {
+      this.pts.push(p);
+      if (this.pts.length < 3) return;
+      const a = arc3(...this.pts);
+      this.pts = [];
+      if (!a) { toast('A három pont egy egyenesre esik.'); return; }
+      const op = beginOp([]);
+      const e = S.dw.makeArc(a.cx, a.cy, a.r, a.a0 * 180 / Math.PI, a.a1 * 180 / Math.PI);
+      R.update([e]); commitOp(op, [e]); R.render();
+    },
+    preview(ctx, cur) {
+      if (this.pts.length === 1) rubber(ctx, this.pts[0], cur);
+      if (this.pts.length === 2 && cur) {
+        const a = arc3(this.pts[0], this.pts[1], cur);
+        if (a) {
+          const [sx, sy] = R.toScreen(a.cx, a.cy);
+          ctx.beginPath(); ctx.arc(sx, sy, a.r * R.view.s, -a.a0, -a.a1, true); ctx.stroke();
+        }
+      }
+    },
+  }),
+  text: () => ({
+    pts: [], prompt() { return 'Szöveg helye (bal alsó pont):'; },
+    async onPoint(p) {
+      const h0 = defaultTextHeight();
+      const r = await modal('Új szöveg', `
+        <div class="row"><label>Szöveg</label><input id="tTxt" value=""></div>
+        <div class="row"><label>Magasság</label><input id="tH" type="number" step="any" value="${h0}"></div>
+        <div class="row"><label>Elforgatás (°)</label><input id="tR" type="number" step="any" value="0"></div>`,
+      [{ label: 'Mégse', value: null }, { label: 'Létrehozás', value: 'ok', primary: true }]);
+      if (r !== 'ok') return;
+      const txt = $('#tTxt').value, h = parseFloat($('#tH').value), rot = parseFloat($('#tR').value) || 0;
+      if (!txt.trim() || !(h > 0)) return;
+      S.settings.textHeight = h; saveSettings();
+      const op = beginOp([]);
+      const e = S.dw.makeText(p[0], p[1], h, txt, rot);
+      R.update([e]); commitOp(op, [e]); R.render();
+    },
+    preview() {},
+  }),
+  point: () => ({
+    pts: [], prompt() { return 'Pont helye:'; },
+    onPoint(p) {
+      const op = beginOp([]);
+      const e = S.dw.makePoint(p[0], p[1]);
+      R.update([e]); commitOp(op, [e]); R.render();
+    },
+    preview() {},
+  }),
+  measure: () => ({
+    pts: [], prompt() { return this.pts.length ? 'Mérés végpontja:' : 'Mérés kezdőpontja:'; },
+    onPoint(p) {
+      if (!this.pts.length) { this.pts.push(p); return; }
+      const a = this.pts[0];
+      const dx = p[0] - a[0], dy = p[1] - a[1];
+      const d = Math.hypot(dx, dy);
+      let ang = Math.atan2(dy, dx) * 180 / Math.PI; if (ang < 0) ang += 360;
+      S.measureMarks = { pts: [a, p], closed: false };
+      showResult(`Távolság: <b>${fmt(d)}</b><br>ΔX: ${fmt(dx)} · ΔY: ${fmt(dy)}<br>Szög: ${fmt(ang, 2)}°`);
+      this.pts = [];
+    },
+    preview(ctx, cur) { rubber(ctx, lastPt(this), cur, true); },
+  }),
+  area: () => ({
+    pts: [], closable: false, prompt() { return this.pts.length < 3 ? 'Terület sarokpontja:' : 'Következő pont (Kész = számítás):'; },
+    onPoint(p) { this.pts.push(p); },
+    preview(ctx, cur) {
+      const pts = cur ? [...this.pts, cur] : this.pts;
+      drawPts(ctx, pts, pts.length > 2, true);
+    },
+    finish() {
+      if (this.pts.length < 3) { toast('Legalább 3 pont kell.'); return; }
+      const flat = this.pts.flat();
+      const a = Math.abs(polygonArea(flat)), per = polylineLength(flat, true);
+      S.measureMarks = { pts: this.pts.slice(), closed: true };
+      showResult(`Terület: <b>${fmt(a)}</b> m²<br>Kerület: ${fmt(per)}<br>${this.pts.length} pont`);
+      this.pts = [];
+    },
+  }),
+  move: () => editTool('move'),
+  copy: () => editTool('copy'),
+  rotate: () => editTool('rotate'),
+};
+
+function editTool(kind) {
+  const sel = [...R.selected];
+  const allowed = kind === 'copy' ? COPYABLE : MOVABLE;
+  const ents = sel.filter(e => allowed.has(entType(e)));
+  const skipped = sel.length - ents.length;
+  if (skipped) toast(`${skipped} elem nem ${kind === 'copy' ? 'másolható' : 'mozgatható'} (pl. összetett objektum) – kihagyva.`);
+  return {
+    pts: [], ents,
+    prompt() {
+      if (kind === 'rotate') return this.pts.length ? 'Elforgatás szöge (pont vagy fok):' : 'Forgatás középpontja:';
+      return this.pts.length ? (kind === 'copy' ? 'Cél pont (többször is, Kész a végén):' : 'Cél pont:') : 'Bázispont:';
+    },
+    onPoint(p) {
+      if (!this.pts.length) { this.pts.push(p); return; }
+      const b = this.pts[0];
+      if (kind === 'rotate') { this.doRotate(Math.atan2(p[1] - b[1], p[0] - b[0])); return; }
+      this.doMove(p[0] - b[0], p[1] - b[1]);
+    },
+    onNumber(v) {
+      if (kind === 'rotate' && this.pts.length) { this.doRotate(v * Math.PI / 180); return true; }
+      return false;
+    },
+    doMove(dx, dy) {
+      if (!this.ents.length) return;
+      let targets = this.ents;
+      const op = beginOp(kind === 'copy' ? [] : withDimBlocks(targets), { label: kind === 'copy' ? 'másolás' : 'mozgatás' });
+      const extra = [];
+      if (kind === 'copy') targets = targets.map(e => { const c = cloneEntity(S.dw, e); extra.push(c); return c; });
+      const M = moveMatrix(dx, dy);
+      for (const e of targets) transformEntity(S.dw, e, M, 0);
+      refreshEnts([...targets, ...op.items.map(i => i.ent)]);
+      commitOp(op, extra);
+      R.render();
+      if (kind === 'move') { setTool('select'); updateSelection(); R.renderOverlay(); }
+      else toast('Másolat elkészült. Újabb cél vagy Kész.', 1500);
+    },
+    doRotate(a) {
+      if (!this.ents.length) return;
+      const b = this.pts[0];
+      const op = beginOp(withDimBlocks(this.ents), { label: 'forgatás' });
+      const M = rotateMatrix(b[0], b[1], a);
+      for (const e of this.ents) transformEntity(S.dw, e, M, a);
+      refreshEnts(op.items.map(i => i.ent));
+      commitOp(op);
+      R.render();
+      setTool('select'); updateSelection(); R.renderOverlay();
+    },
+    preview(ctx, cur) {
+      if (!this.pts.length || !cur) return;
+      const b = this.pts[0];
+      rubber(ctx, b, cur);
+      const [bx, by] = R.toScreen(b[0], b[1]);
+      const [cx, cy] = R.toScreen(cur[0], cur[1]);
+      ctx.save();
+      ctx.globalAlpha = 0.65;
+      ctx.strokeStyle = '#ffb84d';
+      if (kind === 'rotate') {
+        ctx.translate(bx, by);
+        ctx.rotate(-Math.atan2(cur[1] - b[1], cur[0] - b[0]));
+        ctx.translate(-bx, -by);
+      } else {
+        ctx.translate(cx - bx, cy - by);
+      }
+      let n = 0;
+      for (const e of this.ents) { if (n++ > 400) break; R.strokeEntity(ctx, e); }
+      ctx.restore();
+    },
+  };
+}
+
+// Méretezésnél a hozzá tartozó (névtelen) blokk entitásai is változnak: ezek is kerüljenek a visszavonásba.
+function withDimBlocks(ents) {
+  const out = ents.slice();
+  for (const e of ents) {
+    if (entType(e) !== 'DIMENSION') continue;
+    const n = getStr(e.raw, 2, '');
+    const b = n.startsWith('*') ? S.dw.getBlock(n) : null;
+    if (b) for (const be of b.entities) if (!out.includes(be)) out.push(be);
+  }
+  return out;
+}
+
+function arc3(p1, p2, p3) {
+  const [x1, y1] = p1, [x2, y2] = p2, [x3, y3] = p3;
+  const d = 2 * (x1 * (y2 - y3) + x2 * (y3 - y1) + x3 * (y1 - y2));
+  if (Math.abs(d) < 1e-12) return null;
+  const ux = ((x1 * x1 + y1 * y1) * (y2 - y3) + (x2 * x2 + y2 * y2) * (y3 - y1) + (x3 * x3 + y3 * y3) * (y1 - y2)) / d;
+  const uy = ((x1 * x1 + y1 * y1) * (x3 - x2) + (x2 * x2 + y2 * y2) * (x1 - x3) + (x3 * x3 + y3 * y3) * (x2 - x1)) / d;
+  const r = Math.hypot(x1 - ux, y1 - uy);
+  let a1 = Math.atan2(y1 - uy, x1 - ux), a2 = Math.atan2(y2 - uy, x2 - ux), a3 = Math.atan2(y3 - uy, x3 - ux);
+  const norm = (x) => { while (x < 0) x += Math.PI * 2; while (x >= Math.PI * 2) x -= Math.PI * 2; return x; };
+  // CCW irányban a1 -> a3, ha a2 közte van; különben fordítva
+  const ccw = norm(a2 - a1) < norm(a3 - a1);
+  return ccw ? { cx: ux, cy: uy, r, a0: a1, a1: a1 + norm(a3 - a1) } : { cx: ux, cy: uy, r, a0: a3, a1: a3 + norm(a1 - a3) };
+}
+
+function rubber(ctx, a, b, dims) {
+  if (!a || !b) return;
+  const [x1, y1] = R.toScreen(a[0], a[1]), [x2, y2] = R.toScreen(b[0], b[1]);
+  ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+  const d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  ctx.save();
+  ctx.fillStyle = '#ffd36a';
+  ctx.font = '13px sans-serif';
+  ctx.fillText(fmt(d, 2), (x1 + x2) / 2 + 8, (y1 + y2) / 2 - 8);
+  ctx.restore();
+}
+function drawPts(ctx, pts, closed, fill) {
+  if (pts.length < 2) return;
+  ctx.beginPath();
+  pts.forEach((p, i) => { const [x, y] = R.toScreen(p[0], p[1]); if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); });
+  if (closed) ctx.closePath();
+  if (fill) { ctx.save(); ctx.fillStyle = 'rgba(61,155,255,.18)'; ctx.fill(); ctx.restore(); }
+  ctx.stroke();
+}
+
+function showResult(html) {
+  $('#resultText').innerHTML = html;
+  $('#result').hidden = false;
+  R.renderOverlay();
+}
+$('#resultClose').onclick = () => { $('#result').hidden = true; S.measureMarks = null; R.renderOverlay(); };
+
+function setTool(name) {
+  if (S.tool && S.tool.finishOnSwitch) S.tool.finish();
+  if (name !== 'select' && !S.dw) { toast('Előbb nyiss meg vagy hozz létre egy rajzot.'); return; }
+  if ((name === 'move' || name === 'copy' || name === 'rotate') && !R.selected.size) { toast('Előbb jelölj ki elemeket.'); return; }
+  S.toolName = name;
+  S.tool = TOOLS[name] ? TOOLS[name]() : null;
+  S.cursor = null;
+  document.querySelectorAll('#toolbar [data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === name));
+  const cb = $('#cmdbar');
+  cb.hidden = !S.tool;
+  if (S.tool) {
+    $('#cmdPrompt').textContent = S.tool.prompt();
+    $('#cmdInput').value = '';
+    $('#cmdClose').hidden = !S.tool.closable;
+    $('#cmdDone').hidden = !(S.tool.finish || name === 'line' || name === 'copy');
+  }
+  if (name !== 'move' && name !== 'copy' && name !== 'rotate' && name !== 'select') { R.selected.clear(); }
+  updateSelection();
+  R.renderOverlay();
+}
+
+function toolPoint(p) {
+  const t = S.tool;
+  if (!t) return;
+  t.onPoint(p);
+  if (S.tool === t) $('#cmdPrompt').textContent = t.prompt();
+  R.renderOverlay();
+}
+
+$('#cmdDone').onclick = () => {
+  const t = S.tool;
+  if (t && t.finish) t.finish(false);
+  if (S.toolName === 'area' || S.toolName === 'pline') { if (S.tool) $('#cmdPrompt').textContent = S.tool.prompt(); R.renderOverlay(); return; }
+  setTool('select');
+};
+$('#cmdClose').onclick = () => { if (S.tool && S.tool.finish) S.tool.finish(true); if (S.tool) $('#cmdPrompt').textContent = S.tool.prompt(); R.renderOverlay(); };
+$('#cmdCancel').onclick = () => { setTool('select'); };
+
+function parseCoord(str) {
+  const s = str.trim().replace(/\s+/g, '');
+  if (!s) return null;
+  const t = S.tool;
+  const last = t ? lastPt(t) : null;
+  let m;
+  if ((m = /^@(-?[\d.]+)<(-?[\d.]+)$/.exec(s.replace(/,(?=\d+<)/, '.')))) {
+    if (!last) return { err: 'Nincs előző pont a relatív megadáshoz.' };
+    const d = parseFloat(m[1]), a = parseFloat(m[2]) * Math.PI / 180;
+    return { p: [last[0] + d * Math.cos(a), last[1] + d * Math.sin(a)] };
+  }
+  if ((m = /^(@?)(-?[\d.]+)[,;](-?[\d.]+)$/.exec(s))) {
+    const x = parseFloat(m[2]), y = parseFloat(m[3]);
+    if (m[1]) { if (!last) return { err: 'Nincs előző pont a relatív megadáshoz.' }; return { p: [last[0] + x, last[1] + y] }; }
+    return { p: [x, y] };
+  }
+  if ((m = /^-?[\d.]+$/.exec(s.replace(',', '.')))) {
+    const v = parseFloat(s.replace(',', '.'));
+    if (t && t.onNumber && t.onNumber(v)) return { done: true };
+    if (last && S.cursor) {
+      const a = Math.atan2(S.cursor[1] - last[1], S.cursor[0] - last[0]);
+      return { p: [last[0] + v * Math.cos(a), last[1] + v * Math.sin(a)] };
+    }
+  }
+  return { err: 'Érvénytelen bevitel. Példák: 100,200 · @10,0 · @25<45' };
+}
+function submitCmd() {
+  const r = parseCoord($('#cmdInput').value);
+  if (!r) return;
+  if (r.err) { toast(r.err); return; }
+  $('#cmdInput').value = '';
+  if (r.p) toolPoint(r.p);
+  else if (S.tool) { $('#cmdPrompt').textContent = S.tool.prompt(); R.renderOverlay(); }
+}
+$('#cmdEnter').onclick = submitCmd;
+$('#cmdInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submitCmd(); } });
+
+// ---------------- overlay rajzolás ----------------
+R.overlayDraw = (ctx) => {
+  // mérési jelölők
+  if (S.measureMarks) {
+    ctx.save(); ctx.strokeStyle = '#ffd36a'; ctx.lineWidth = 2;
+    drawPts(ctx, S.measureMarks.pts, S.measureMarks.closed, S.measureMarks.closed);
+    for (const p of S.measureMarks.pts) { const [x, y] = R.toScreen(p[0], p[1]); ctx.strokeRect(x - 4, y - 4, 8, 8); }
+    ctx.restore();
+  }
+  // fogópontok
+  if (S.grips && S.grips.length && S.toolName === 'select' && S.grips.length < 2000) {
+    ctx.save();
+    for (const g of S.grips) {
+      const [x, y] = R.toScreen(g.x, g.y);
+      ctx.fillStyle = g.kind === 'move' ? '#3ccf7a' : '#3d9bff';
+      ctx.fillRect(x - 6, y - 6, 12, 12);
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 1; ctx.strokeRect(x - 6, y - 6, 12, 12);
+    }
+    ctx.restore();
+  }
+  // ablakos kijelölés
+  if (S.window) {
+    const w = S.window;
+    ctx.save();
+    const inside = w.x1 >= w.x0;
+    ctx.strokeStyle = inside ? '#3d9bff' : '#3ccf7a';
+    ctx.fillStyle = inside ? 'rgba(61,155,255,.12)' : 'rgba(60,207,122,.12)';
+    if (!inside) ctx.setLineDash([6, 4]);
+    ctx.lineWidth = 1.5;
+    const x = Math.min(w.x0, w.x1), y = Math.min(w.y0, w.y1);
+    ctx.fillRect(x, y, Math.abs(w.x1 - w.x0), Math.abs(w.y1 - w.y0));
+    ctx.strokeRect(x, y, Math.abs(w.x1 - w.x0), Math.abs(w.y1 - w.y0));
+    ctx.restore();
+  }
+  // eszköz előnézet
+  const cur = S.cursor;
+  if (S.tool) {
+    ctx.save();
+    ctx.strokeStyle = '#ffb84d'; ctx.lineWidth = 1.5;
+    S.tool.preview(ctx, cur && cur.w);
+    ctx.restore();
+  }
+  if (S.gripDrag && cur) {
+    ctx.save(); ctx.strokeStyle = '#ffb84d'; ctx.lineWidth = 1.5;
+    rubber(ctx, [S.gripDrag.g.x, S.gripDrag.g.y], cur.w);
+    ctx.restore();
+  }
+  // célkereszt
+  if (cur && (S.tool || S.gripDrag)) {
+    const [x, y] = R.toScreen(cur.w[0], cur.w[1]);
+    ctx.save();
+    ctx.strokeStyle = R.light ? '#000' : '#fff';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x - 22, y); ctx.lineTo(x - 5, y); ctx.moveTo(x + 5, y); ctx.lineTo(x + 22, y);
+    ctx.moveTo(x, y - 22); ctx.lineTo(x, y - 5); ctx.moveTo(x, y + 5); ctx.lineTo(x, y + 22);
+    ctx.stroke();
+    if (cur.snapped) { ctx.strokeStyle = '#3ccf7a'; ctx.lineWidth = 2; ctx.strokeRect(x - 7, y - 7, 14, 14); }
+    if (cur.finger) {
+      ctx.globalAlpha = 0.35; ctx.strokeStyle = '#ffffff';
+      ctx.beginPath(); ctx.arc(cur.finger[0], cur.finger[1], 18, 0, Math.PI * 2); ctx.stroke();
+    }
+    ctx.restore();
+  }
+};
+
+// ---------------- gesztusok ----------------
+const stage = $('#stage');
+const ptrs = new Map();
+let gesture = null; // { kind: 'pan'|'pinch'|'pending'|'aim'|'window'|'grip', ... }
+let lpTimer = 0;
+let renderQueued = false;
+let renderedView = null;
+
+function requestRender() {
+  if (renderQueued) return;
+  renderQueued = true;
+  requestAnimationFrame(() => {
+    renderQueued = false;
+    const live = gesture && (gesture.kind === 'pan' || gesture.kind === 'pinch');
+    if (live && R.lastRenderMs > 28 && renderedView) R.previewTransform(renderedView);
+    else { R.render(); renderedView = { ...R.view }; }
+    showCoords();
+  });
+}
+function fullRender() { R.render(); renderedView = { ...R.view }; showCoords(); }
+
+function localXY(e) { const r = stage.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+
+function aimAt(sx, sy, finger, pointerType) {
+  const off = pointerType === 'touch' ? S.cursorOffset : 0;
+  const ay = sy - off;
+  let w = R.toWorld(sx, ay);
+  let snapped = false;
+  const t = S.tool;
+  if (S.snap && S.dw) {
+    const tol = 22 / R.view.s;
+    const sp = R.snapPoint(w[0], w[1], tol);
+    let best = sp;
+    // saját eszközpontok (pl. vonallánc zárása)
+    if (t && t.pts) for (const p of t.pts) if (Math.hypot(p[0] - w[0], p[1] - w[1]) < tol && (!best || Math.hypot(p[0] - w[0], p[1] - w[1]) < Math.hypot(best[0] - w[0], best[1] - w[1]))) best = p;
+    if (best) { w = best.slice(); snapped = true; }
+  }
+  const last = t ? lastPt(t) : (S.gripDrag ? [S.gripDrag.g.x, S.gripDrag.g.y] : null);
+  if (S.ortho && last && !snapped) {
+    if (Math.abs(w[0] - last[0]) > Math.abs(w[1] - last[1])) w = [w[0], last[1]]; else w = [last[0], w[1]];
+  }
+  S.cursor = { w, snapped, finger: off ? [sx, sy] : null };
+}
+
+function showCoords() {
+  const c = S.cursor && S.cursor.w;
+  const el = $('#coords');
+  if (!S.dw) { el.textContent = ''; return; }
+  if (c) el.textContent = `X ${fmtC(c[0])}  Y ${fmtC(c[1])}`;
+  else { const w = R.toWorld(R.W / 2, R.H / 2); el.textContent = `X ${fmtC(w[0])}  Y ${fmtC(w[1])}  ·  1px = ${fmt(1 / R.view.s, 4)}`; }
+}
+
+stage.addEventListener('pointerdown', (e) => {
+  if (!S.dw) return;
+  stage.setPointerCapture(e.pointerId);
+  const [x, y] = localXY(e);
+  ptrs.set(e.pointerId, { x, y, sx: x, sy: y });
+  clearTimeout(lpTimer);
+  if (ptrs.size === 2) {
+    const [a, b] = [...ptrs.values()];
+    gesture = { kind: 'pinch', d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, m0: [(a.x + b.x) / 2, (a.y + b.y) / 2], v0: { ...R.view } };
+    gesture.w0 = R.toWorld(gesture.m0[0], gesture.m0[1]);
+    S.cursor = null; S.window = null; S.gripDrag = null;
+    R.renderOverlay();
+    return;
+  }
+  if (ptrs.size > 2) return;
+  if (e.pointerType === 'mouse' && e.button !== 0) { gesture = { kind: 'pan', last: [x, y] }; return; }
+  if (S.tool) {
+    gesture = { kind: 'aim', pt: e.pointerType };
+    aimAt(x, y, true, e.pointerType);
+    R.renderOverlay(); showCoords();
+    return;
+  }
+  // fogópont?
+  if (S.grips && S.grips.length) {
+    let best = null, bd = 26;
+    for (const g of S.grips) { const [gx, gy] = R.toScreen(g.x, g.y); const d = Math.hypot(gx - x, gy - y); if (d < bd) { bd = d; best = g; } }
+    if (best) {
+      S.gripDrag = { g: best };
+      gesture = { kind: 'grip', pt: e.pointerType };
+      aimAt(x, y, true, e.pointerType);
+      R.renderOverlay();
+      return;
+    }
+  }
+  gesture = { kind: 'pending', x, y, last: [x, y], t: Date.now(), pt: e.pointerType };
+  lpTimer = setTimeout(() => {
+    if (gesture && gesture.kind === 'pending') {
+      gesture = { kind: 'window', pt: e.pointerType };
+      S.window = { x0: x, y0: y, x1: x, y1: y };
+      if (navigator.vibrate) navigator.vibrate(20);
+      R.renderOverlay();
+    }
+  }, 480);
+});
+
+stage.addEventListener('pointermove', (e) => {
+  const [x, y] = localXY(e);
+  const p = ptrs.get(e.pointerId);
+  if (!p) {
+    // egér lebegtetés: célkereszt az eszközöknél
+    if (e.pointerType === 'mouse' && S.tool && S.dw) { aimAt(x, y, false, 'mouse'); R.renderOverlay(); showCoords(); }
+    return;
+  }
+  p.x = x; p.y = y;
+  if (!gesture) return;
+  switch (gesture.kind) {
+    case 'pinch': {
+      if (ptrs.size < 2) return;
+      const [a, b] = [...ptrs.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+      const m = [(a.x + b.x) / 2, (a.y + b.y) / 2];
+      const s = Math.min(Math.max(gesture.v0.s * d / gesture.d0, 1e-9), 1e9);
+      R.view.s = s;
+      // a kezdeti középponti világpont kerüljön az aktuális középpontba
+      R.view.cx = gesture.w0[0] - (m[0] - R.W / 2) / s;
+      R.view.cy = gesture.w0[1] + (m[1] - R.H / 2) / s;
+      requestRender();
+      break;
+    }
+    case 'pending': {
+      if (Math.hypot(x - gesture.x, y - gesture.y) > 8) {
+        clearTimeout(lpTimer);
+        gesture = { kind: 'pan', last: gesture.last };
+      } else break;
+    }
+    // falls through
+    case 'pan': {
+      const dx = x - gesture.last[0], dy = y - gesture.last[1];
+      gesture.last = [x, y];
+      R.view.cx -= dx / R.view.s;
+      R.view.cy += dy / R.view.s;
+      requestRender();
+      break;
+    }
+    case 'aim':
+    case 'grip':
+      aimAt(x, y, true, gesture.pt);
+      R.renderOverlay(); showCoords();
+      break;
+    case 'window':
+      S.window.x1 = x; S.window.y1 = y;
+      R.renderOverlay();
+      break;
+  }
+});
+
+function endPointer(e, cancelled) {
+  const had = ptrs.has(e.pointerId);
+  ptrs.delete(e.pointerId);
+  clearTimeout(lpTimer);
+  if (!had || !gesture) return;
+  const g = gesture;
+  if (g.kind === 'pinch') {
+    if (ptrs.size === 0) { gesture = null; fullRender(); }
+    else gesture = { kind: 'dead' };
+    return;
+  }
+  if (ptrs.size > 0) return;
+  gesture = null;
+  if (cancelled) { S.window = null; S.gripDrag = null; fullRender(); return; }
+  const [x, y] = localXY(e);
+  switch (g.kind) {
+    case 'pan': fullRender(); break;
+    case 'pending': handleTap(x, y); break;
+    case 'aim':
+      if (S.cursor) { const w = S.cursor.w; S.cursor = null; toolPoint(w); }
+      showCoords();
+      break;
+    case 'grip': {
+      const gd = S.gripDrag; S.gripDrag = null;
+      if (gd && S.cursor) applyGrip(gd.g, S.cursor.w);
+      S.cursor = null;
+      R.renderOverlay(); showCoords();
+      break;
+    }
+    case 'window': {
+      const w = S.window; S.window = null;
+      if (w && Math.abs(w.x1 - w.x0) > 4 && Math.abs(w.y1 - w.y0) > 4) {
+        const [ax, ay] = R.toWorld(Math.min(w.x0, w.x1), Math.max(w.y0, w.y1));
+        const [bx, by] = R.toWorld(Math.max(w.x0, w.x1), Math.min(w.y0, w.y1));
+        const found = R.pickWindow([ax, ay, bx, by], w.x1 >= w.x0);
+        if (!S.multi) R.selected.clear();
+        for (const f of found) R.selected.add(f);
+        updateSelection();
+      }
+      R.renderOverlay();
+      break;
+    }
+  }
+}
+stage.addEventListener('pointerup', (e) => endPointer(e, false));
+stage.addEventListener('pointercancel', (e) => endPointer(e, true));
+
+stage.addEventListener('wheel', (e) => {
+  if (!S.dw) return;
+  e.preventDefault();
+  const [x, y] = localXY(e);
+  const w = R.toWorld(x, y);
+  const k = Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : 0.0018));
+  R.view.s = Math.min(Math.max(R.view.s * k, 1e-9), 1e9);
+  R.view.cx = w[0] - (x - R.W / 2) / R.view.s;
+  R.view.cy = w[1] + (y - R.H / 2) / R.view.s;
+  clearTimeout(S.wheelT);
+  gesture = gesture || { kind: 'pan', last: [x, y], wheel: true };
+  requestRender();
+  S.wheelT = setTimeout(() => { if (gesture && gesture.wheel) gesture = null; fullRender(); }, 140);
+}, { passive: false });
+
+function handleTap(x, y) {
+  const [wx, wy] = R.toWorld(x, y);
+  const hit = R.pick(wx, wy, 14 / R.view.s);
+  if (!S.multi) {
+    R.selected.clear();
+    if (hit) R.selected.add(hit);
+  } else if (hit) {
+    if (R.selected.has(hit)) R.selected.delete(hit); else R.selected.add(hit);
+  }
+  updateSelection();
+  R.renderOverlay();
+  if (hit && !S.multi) quickInfo(hit);
+}
+
+function quickInfo(e) {
+  const g = e.geo;
+  const t = TYPE_HU[g.type] || g.type;
+  let extra = '';
+  if (g.type === 'INSERT') extra = ' · ' + getStr(e.raw, 2, '');
+  toast(`${t} · réteg: ${g.layer}${extra}`, 1800);
+}
+
+function applyGrip(g, w) {
+  const e = [...R.selected][0];
+  if (!e) return;
+  const op = beginOp(withDimBlocks([e]), { label: 'fogópont' });
+  if (g.set) g.set(w[0], w[1]);
+  else transformEntity(S.dw, e, moveMatrix(w[0] - g.x, w[1] - g.y), 0);
+  refreshEnts(op.items.map(i => i.ent));
+  commitOp(op);
+  updateGrips();
+  fullRender();
+}
+
+// ---------------- kijelölés műveletei ----------------
+function deleteSelected() {
+  const ents = [...R.selected];
+  if (!ents.length) return;
+  const op = beginOp(ents, { label: 'törlés' });
+  for (const e of ents) e.deleted = true;
+  R.update(ents);
+  commitOp(op);
+  R.selected.clear();
+  updateSelection();
+  fullRender();
+  toast(`${ents.length} elem törölve`);
+}
+
+function zoomSelection() {
+  let b = null;
+  for (const e of R.selected) {
+    const eb = e.geo.bbox; if (!eb) continue;
+    b = b ? [Math.min(b[0], eb[0]), Math.min(b[1], eb[1]), Math.max(b[2], eb[2]), Math.max(b[3], eb[3])] : eb.slice();
+  }
+  if (!b) return;
+  const pad = Math.max(b[2] - b[0], b[3] - b[1]) * 0.5 + 1e-6;
+  R.zoomTo([b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad], 0);
+  fullRender();
+}
+
+$('#selbar').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  switch (b.dataset.act) {
+    case 'props': showProps(); break;
+    case 'move': setTool('move'); break;
+    case 'copy': setTool('copy'); break;
+    case 'rotate': setTool('rotate'); break;
+    case 'delete': deleteSelected(); break;
+    case 'zoomsel': zoomSelection(); break;
+    case 'clearsel': clearSelection(); break;
+  }
+});
+
+// ---------------- tulajdonságok ----------------
+function colorSwatchHtml(aci) {
+  if (aci === 256) return 'ByLayer';
+  if (aci === 0) return 'ByBlock';
+  return `<span class="sw" style="display:inline-block;vertical-align:middle;width:16px;height:16px;background:${rgbCss(aciToRgb(aci), false)}"></span> ${aci}`;
+}
+
+function geomInfo(e) {
+  const g = e.geo, raw = e.raw;
+  const rows = [];
+  const num = (c) => { const v = raw.find(p => p[0] === c); return v ? parseFloat(v[1]) : NaN; };
+  switch (g.type) {
+    case 'LINE': {
+      const dx = num(11) - num(10), dy = num(21) - num(20);
+      rows.push(['Kezdőpont', `${fmtC(num(10))}, ${fmtC(num(20))}`], ['Végpont', `${fmtC(num(11))}, ${fmtC(num(21))}`], ['Hossz', fmt(Math.hypot(dx, dy))]);
+      break;
+    }
+    case 'CIRCLE': rows.push(['Középpont', `${fmtC(num(10))}, ${fmtC(num(20))}`], ['Sugár', fmt(num(40))], ['Kerület', fmt(2 * Math.PI * num(40))], ['Terület', fmt(Math.PI * num(40) ** 2)]); break;
+    case 'ARC': rows.push(['Középpont', `${fmtC(num(10))}, ${fmtC(num(20))}`], ['Sugár', fmt(num(40))], ['Szögek', `${fmt(num(50), 2)}° → ${fmt(num(51), 2)}°`]); break;
+    case 'LWPOLYLINE': case 'POLYLINE': {
+      const pr = g.prims.find(p => p.k === 0);
+      if (pr) {
+        rows.push(['Csúcsok', String(g.snaps.length / 2)], ['Hossz', fmt(polylineLength(pr.p, pr.cl))]);
+        if (pr.cl) rows.push(['Terület', fmt(Math.abs(polygonArea(pr.p)))]);
+      }
+      break;
+    }
+    case 'INSERT': rows.push(['Blokk', esc(getStr(raw, 2))], ['Beszúrási pont', `${fmtC(num(10))}, ${fmtC(num(20))}`], ['Elforgatás', fmt(Number.isFinite(num(50)) ? num(50) : 0, 2) + '°']); break;
+    case 'TEXT': case 'MTEXT': rows.push(['Hely', `${fmtC(num(10))}, ${fmtC(num(20))}`], ['Magasság', fmt(num(40))]); break;
+    case 'POINT': rows.push(['Hely', `${fmtC(num(10))}, ${fmtC(num(20))}`]); break;
+  }
+  return rows;
+}
+
+function layerOptions(sel) {
+  return [...S.dw.layers.keys()].sort((a, b) => a.localeCompare(b, 'hu')).map(n => `<option ${n === sel ? 'selected' : ''}>${esc(n)}</option>`).join('');
+}
+
+function showProps() {
+  const ents = [...R.selected];
+  if (!ents.length) return;
+  const one = ents.length === 1 ? ents[0] : null;
+  const layersSame = ents.every(e => e.geo.layer === ents[0].geo.layer);
+  const aci0 = rawAci(ents[0].raw);
+  const colorSame = ents.every(e => rawAci(e.raw) === aci0);
+  let html = '';
+  if (one) {
+    const g = one.geo;
+    html += `<div class="kv"><div>Típus</div><div>${esc(TYPE_HU[g.type] || g.type)} <span class="muted">(${g.type})</span></div>
+      <div>Azonosító</div><div>${esc(g.handle || '–')}</div><div>Szín</div><div>${colorSwatchHtml(aci0)}</div>
+      ${geomInfo(one).map(([k, v]) => `<div>${k}</div><div>${v}</div>`).join('')}</div>`;
+  } else {
+    const types = {};
+    for (const e of ents) types[e.geo.type] = (types[e.geo.type] || 0) + 1;
+    html += `<p>${ents.length} elem: ${Object.entries(types).map(([t, n]) => `${esc(TYPE_HU[t] || t)} ×${n}`).join(', ')}</p>`;
+  }
+  html += `<div class="row"><label>Réteg</label><select id="pLayer">${layersSame ? '' : '<option value="" selected>(vegyes)</option>'}${layerOptions(layersSame ? ents[0].geo.layer : null)}</select></div>`;
+  html += `<div class="row"><label>Szín</label><select id="pColor">
+     ${colorSame ? '' : '<option value="" selected>(vegyes)</option>'}
+     <option value="256" ${colorSame && aci0 === 256 ? 'selected' : ''}>ByLayer (réteg szerint)</option>
+     <option value="0" ${colorSame && aci0 === 0 ? 'selected' : ''}>ByBlock</option>
+     ${Array.from({ length: 255 }, (_, i) => i + 1).map(i => `<option value="${i}" ${colorSame && aci0 === i ? 'selected' : ''}>${i}</option>`).join('')}
+   </select></div>
+   <div class="palette" id="pPal">${COMMON_COLORS.map(c => `<div class="sw" data-c="${c}" style="background:${rgbCss(aciToRgb(c), false)}"></div>`).join('')}</div>`;
+  const txt = one ? textOf(one) : null;
+  if (txt !== null) html += `<div class="row" style="display:block"><label>Szöveg</label><textarea id="pText">${esc(entType(one) === 'MTEXT' ? txt.replace(/\\P/g, '\n') : txt)}</textarea></div>`;
+  const atts = one ? attributes(one) : [];
+  if (atts.length) {
+    html += '<p class="muted">Attribútumok</p>' + atts.map((a, i) => `<div class="row"><label>${esc(a.tag)}</label><input data-att="${i}" value="${esc(a.value)}"></div>`).join('');
+  }
+  html += `<div class="btnrow"><button class="primary" id="pApply">Alkalmaz</button><button id="pCancel">Bezár</button></div>`;
+  openSheet(one ? 'Tulajdonságok' : 'Tulajdonságok (' + ents.length + ')', html, (body) => {
+    body.querySelector('#pPal').addEventListener('click', (ev) => {
+      const sw = ev.target.closest('[data-c]'); if (!sw) return;
+      body.querySelector('#pColor').value = sw.dataset.c;
+      body.querySelectorAll('#pPal .sw').forEach(x => x.classList.toggle('sel', x === sw));
+    });
+    body.querySelector('#pCancel').onclick = closeSheet;
+    body.querySelector('#pApply').onclick = () => {
+      const lay = body.querySelector('#pLayer').value;
+      let col = body.querySelector('#pColor').value;
+      if (colorSame && col === String(aci0)) col = '';
+      const op = beginOp(ents, { label: 'tulajdonság' });
+      for (const e of ents) {
+        if (lay && lay !== e.geo.layer) setLayer(e, lay);
+        if (col !== '') setColor(e, parseInt(col, 10));
+      }
+      if (one && txt !== null) {
+        const nt = body.querySelector('#pText').value;
+        const cur = entType(one) === 'MTEXT' ? txt.replace(/\\P/g, '\n') : txt;
+        if (nt !== cur) setText(one, nt);
+      }
+      if (atts.length) {
+        body.querySelectorAll('[data-att]').forEach(inp => {
+          const a = atts[parseInt(inp.dataset.att, 10)];
+          if (inp.value !== a.value) {
+            const p = a.raw.find(q => q[0] === 1);
+            if (p) p[1] = inp.value; else a.raw.push([1, inp.value]);
+          }
+        });
+      }
+      refreshEnts(ents);
+      commitOp(op);
+      fullRender();
+      closeSheet();
+      toast('Módosítva');
+    };
+  });
+}
+
+// ---------------- rétegek ----------------
+function showLayers() {
+  if (!S.dw) return;
+  const dw = S.dw;
+  const counts = new Map();
+  for (const e of dw.entities) if (!e.deleted) counts.set(e.geo.layer, (counts.get(e.geo.layer) || 0) + 1);
+  const names = [...dw.layers.keys()].sort((a, b) => a.localeCompare(b, 'hu'));
+  const html = `
+    <div class="btnrow" style="margin:0 0 8px">
+      <button class="small" id="lAllOn">Mind be</button><button class="small" id="lAllOff">Mind ki</button>
+      <button class="small primary" id="lNew">Új réteg</button>
+      <input id="lFilter" placeholder="Szűrés…" style="flex:1;min-width:100px">
+    </div>
+    <div id="lList">${names.map(n => {
+      const L = dw.layers.get(n);
+      const vis = !L.off && !L.frozen;
+      return `<div class="layer ${n === dw.currentLayer ? 'cur' : ''} ${vis ? '' : 'hidden'}" data-n="${esc(n)}">
+        <button class="ib small" data-a="vis">${icon(vis ? 'eye' : 'eyeoff')}</button>
+        <span class="sw" data-a="color" style="background:${rgbCss(L.rgb, false)}"></span>
+        <span class="nm" data-a="cur">${esc(n)}<small>${counts.get(n) || 0}${L.frozen ? ' · fagyasztva' : ''}</small></span>
+        <button class="small" data-a="only">Csak ez</button>
+      </div>`;
+    }).join('')}</div>
+    <p class="muted">Koppints a névre az aktuális réteg beállításához (az új elemek erre kerülnek).</p>`;
+  openSheet('Rétegek (' + names.length + ')', html, (body) => {
+    const list = body.querySelector('#lList');
+    const tableOp = (label, fn) => {
+      const op = beginOp([], { tables: true, label });
+      fn();
+      commitOp(op);
+      fullRender();
+    };
+    list.addEventListener('click', async (ev) => {
+      const row = ev.target.closest('.layer'); if (!row) return;
+      const a = ev.target.closest('[data-a]'); if (!a) return;
+      const n = row.dataset.n;
+      const L = dw.layers.get(n);
+      if (a.dataset.a === 'vis') {
+        tableOp('réteg láthatóság', () => dw.setLayerVisible(n, L.off || L.frozen));
+        showLayers();
+      } else if (a.dataset.a === 'only') {
+        tableOp('réteg izolálás', () => { for (const k of dw.layers.keys()) dw.setLayerVisible(k, k === n); });
+        showLayers();
+      } else if (a.dataset.a === 'cur') {
+        dw.currentLayer = n;
+        if (!L.off && !L.frozen) { /* ok */ } else tableOp('réteg be', () => dw.setLayerVisible(n, true));
+        showLayers();
+        toast('Aktuális réteg: ' + n, 1500);
+      } else if (a.dataset.a === 'color') {
+        const c = await pickColor(L.aci);
+        if (c != null) { tableOp('réteg szín', () => dw.setLayerColor(n, c)); showLayers(); }
+      }
+    });
+    body.querySelector('#lAllOn').onclick = () => { tableOp('minden réteg be', () => { for (const k of dw.layers.keys()) dw.setLayerVisible(k, true); }); showLayers(); };
+    body.querySelector('#lAllOff').onclick = () => { tableOp('minden réteg ki', () => { for (const k of dw.layers.keys()) if (k !== dw.currentLayer) dw.setLayerVisible(k, false); }); showLayers(); };
+    body.querySelector('#lNew').onclick = async () => {
+      const name = await promptBox('Új réteg', 'Az új réteg neve:', '');
+      if (!name || !name.trim()) return;
+      const nm = name.trim();
+      if (/[<>/\\":;?*|=`]/.test(nm)) { toast('A név nem tartalmazhat speciális karaktereket.'); return; }
+      if (!dw.layers.has(nm)) tableOp('új réteg', () => dw.ensureLayer(nm, 7));
+      dw.currentLayer = nm;
+      showLayers();
+    };
+    const f = body.querySelector('#lFilter');
+    f.addEventListener('input', () => {
+      const q = f.value.toLowerCase();
+      list.querySelectorAll('.layer').forEach(r => { r.hidden = q && !r.dataset.n.toLowerCase().includes(q); });
+    });
+  });
+}
+
+async function pickColor(cur) {
+  const r = await modal('Szín választása', `<div class="palette" id="cpPal">${Array.from({ length: 255 }, (_, i) => i + 1).filter(i => i < 10 || i % 10 === 0 || i % 10 === 2 || i >= 250).map(c => `<div class="sw ${c === cur ? 'sel' : ''}" data-c="${c}" title="${c}" style="background:${rgbCss(aciToRgb(c), false)}"></div>`).join('')}</div>
+    <div class="row"><label>Színszám (1–255)</label><input id="cpNum" type="number" min="1" max="255" value="${cur}"></div>`,
+  [{ label: 'Mégse', value: null }, { label: 'OK', value: 'ok', primary: true }]);
+  if (r !== 'ok') return null;
+  const v = parseInt($('#cpNum').value, 10);
+  return v >= 1 && v <= 255 ? v : null;
+}
+document.addEventListener('click', (e) => {
+  const sw = e.target.closest('#cpPal [data-c]');
+  if (!sw) return;
+  $('#cpNum').value = sw.dataset.c;
+  document.querySelectorAll('#cpPal .sw').forEach(x => x.classList.toggle('sel', x === sw));
+});
+
+// ---------------- keresés ----------------
+function showSearch() {
+  if (!S.dw) return;
+  openSheet('Szöveg keresése', `<div class="row"><input id="sQ" placeholder="pl. hrsz, utcanév, blokk név…" style="flex:1"></div><div class="results" id="sRes"></div>`, (body) => {
+    const q = body.querySelector('#sQ');
+    const res = body.querySelector('#sRes');
+    let timer = 0;
+    q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 200); });
+    function run() {
+      const s = q.value.trim().toLowerCase();
+      if (s.length < 1) { res.innerHTML = ''; return; }
+      const found = [];
+      for (const e of S.dw.entities) {
+        if (e.deleted || !e.geo.bbox) continue;
+        let hitText = null;
+        for (const p of e.geo.prims) if (p.k === K_TEXT && p.str.toLowerCase().includes(s)) { hitText = p.str; break; }
+        if (!hitText && e.geo.type === 'INSERT' && getStr(e.raw, 2).toLowerCase().includes(s)) hitText = 'Blokk: ' + getStr(e.raw, 2);
+        if (hitText) found.push([e, hitText]);
+        if (found.length >= 300) break;
+      }
+      res.innerHTML = found.length ? found.map(([e, t], i) => `<div data-i="${i}">${esc(t)}<small>${esc(TYPE_HU[e.geo.type] || e.geo.type)} · ${esc(e.geo.layer)}</small></div>`).join('') : '<p class="muted">Nincs találat.</p>';
+      res.onclick = (ev) => {
+        const d = ev.target.closest('[data-i]'); if (!d) return;
+        const e = found[parseInt(d.dataset.i, 10)][0];
+        R.selected.clear(); R.selected.add(e);
+        updateSelection();
+        closeSheet();
+        zoomSelection();
+      };
+    }
+    setTimeout(() => q.focus(), 60);
+  });
+}
+
+// ---------------- egyéb menük ----------------
+function showInfo() {
+  if (!S.dw) return;
+  const dw = S.dw;
+  const types = {};
+  for (const e of dw.entities) if (!e.deleted) types[e.geo.type] = (types[e.geo.type] || 0) + 1;
+  const ext = dw.extents(false);
+  const VER = { AC1009: 'R12', AC1012: 'R13', AC1014: 'R14', AC1015: '2000', AC1018: '2004', AC1021: '2007', AC1024: '2010', AC1027: '2013', AC1032: '2018' };
+  openSheet('Rajz adatai', `<div class="kv">
+    <div>Fájl</div><div>${esc(S.file.name)}</div>
+    <div>Formátum</div><div>${S.file.format.toUpperCase()}${S.file.engine ? ' (' + esc(S.file.engine) + ')' : ''}</div>
+    <div>Verzió</div><div>${esc(dw.version)} (AutoCAD ${VER[dw.version] || '?'})</div>
+    <div>Kódolás</div><div>${esc(S.file.encoding || '')}</div>
+    <div>Elemek</div><div>${dw.entities.filter(e => !e.deleted).length.toLocaleString('hu-HU')}</div>
+    <div>Rétegek</div><div>${dw.layers.size}</div>
+    <div>Blokkok</div><div>${dw.blocks.size}</div>
+    <div>Kiterjedés</div><div>${ext ? `${fmtC(ext[0])}, ${fmtC(ext[1])}<br>${fmtC(ext[2])}, ${fmtC(ext[3])}` : '–'}</div>
+  </div><p class="muted">Elemtípusok</p><div class="kv">${Object.entries(types).sort((a, b) => b[1] - a[1]).map(([t, n]) => `<div>${esc(TYPE_HU[t] || t)}</div><div>${n}</div>`).join('')}</div>`);
+}
+
+function showSettings() {
+  openSheet('Beállítások', `
+    <div class="row"><label>Célkereszt eltolás (px)</label><input id="sOff" type="number" min="0" max="200" value="${S.cursorOffset}"></div>
+    <p class="muted">Rajzoláskor a célkereszt ennyivel az ujjad fölött jelenik meg, hogy lásd, hová teszed a pontot. 0 = közvetlenül az ujj alatt.</p>
+    <div class="row"><label>Szövegmagasság</label><input id="sTh" type="number" step="any" min="0" value="${S.settings.textHeight || 0}"></div>
+    <p class="muted">0 = automatikus (a nagyításhoz igazodik).</p>
+    <div class="btnrow"><button class="primary" id="sSave">Mentés</button></div>`, (body) => {
+    body.querySelector('#sSave').onclick = () => {
+      S.cursorOffset = Math.max(0, Math.min(200, parseInt(body.querySelector('#sOff').value, 10) || 0));
+      S.settings.cursorOffset = S.cursorOffset;
+      S.settings.textHeight = parseFloat(body.querySelector('#sTh').value) || 0;
+      saveSettings();
+      closeSheet();
+      toast('Beállítások mentve');
+    };
+  });
+}
+
+function showHelp() {
+  openSheet('Súgó', `
+    <p><b>Navigáció:</b> egy ujjal húzva mozgatás, két ujjal csippentve nagyítás. A <b>Teljes nézet</b> gomb a teljes rajzot mutatja.</p>
+    <p><b>Kijelölés:</b> koppints egy elemre. Hosszan nyomva, majd húzva ablakos kijelölés: balról jobbra = csak a teljesen benne lévők, jobbról balra = amit érint. A <b>Több</b> gombbal több elemet gyűjthetsz.</p>
+    <p><b>Szerkesztés:</b> kijelölés után Mozgat, Másol, Forgat, Töröl, Tulajdonságok (réteg, szín, szöveg, blokk attribútumok). Egy kijelölt vonal/vonallánc csúcsai (kék négyzetek) húzással áthelyezhetők.</p>
+    <p><b>Rajzolás és mérés:</b> az eszköz kiválasztása után húzd az ujjad – a célkereszt az ujjad fölött jelenik meg; elengedéskor kerül le a pont. A <b>Raszter</b> a végpontokra, középpontokra, csúcsokra illeszt. Pontot gépelve is megadhatsz: <code>x,y</code>, <code>@dx,dy</code> (relatív), <code>@táv&lt;szög</code> (polár), vagy csak egy számot (távolság a célkereszt irányában).</p>
+    <p><b>Rétegek:</b> ki/bekapcsolás, „Csak ez” (izolálás), szín, aktuális réteg, új réteg.</p>
+    <p><b>Mentés:</b> DXF-be veszteségmentesen (az eredeti fájl minden adata megmarad), vagy DWG-be (2000–2018 formátum).</p>
+    <p class="muted">Megjelenítés: modelltér. A papírtér-elrendezések, 3D testek és képek tartalma nem jelenik meg, de mentéskor megmaradnak.</p>`);
+}
+
+function toggleTheme() {
+  R.light = !R.light;
+  S.settings.light = R.light; saveSettings();
+  document.body.classList.toggle('light', R.light);
+  fullRender();
+}
+
+// ---------------- gombok ----------------
+$('#btnMenu').onclick = () => { $('#drawer').hidden = false; };
+$('#drawer').addEventListener('click', async (e) => {
+  if (e.target.id === 'drawer') { $('#drawer').hidden = true; return; }
+  const b = e.target.closest('[data-menu]'); if (!b) return;
+  $('#drawer').hidden = true;
+  const needDw = ['save', 'saveas', 'search', 'layers', 'info'];
+  if (needDw.includes(b.dataset.menu) && !S.dw) { toast('Nincs megnyitott rajz.'); return; }
+  switch (b.dataset.menu) {
+    case 'open': if (await guardDirty()) { S.dirty = false; updateTitle(); openFile(); } break;
+    case 'new': newDrawing(); break;
+    case 'save': saveQuick(); break;
+    case 'saveas': saveAs(); break;
+    case 'search': showSearch(); break;
+    case 'layers': showLayers(); break;
+    case 'info': showInfo(); break;
+    case 'theme': toggleTheme(); break;
+    case 'settings': showSettings(); break;
+    case 'help': showHelp(); break;
+  }
+});
+$('#btnWelcomeOpen').onclick = openFile;
+$('#btnWelcomeNew').onclick = newDrawing;
+$('#btnUndo').onclick = () => undoRedo(true);
+$('#btnRedo').onclick = () => undoRedo(false);
+$('#btnExtents').onclick = () => { if (S.dw) { R.zoomExtents(); fullRender(); } };
+$('#btnLayers').onclick = showLayers;
+$('#toolbar').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.tool) setTool(b.dataset.tool);
+  else if (b.dataset.toggle) {
+    const k = b.dataset.toggle;
+    S[k] = !S[k];
+    b.classList.toggle('on', S[k]);
+    toast({ snap: 'Tárgyraszter', ortho: 'Ortho mód', multi: 'Többes kijelölés' }[k] + (S[k] ? ' be' : ' ki'), 1200);
+  }
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.target.matches('input,textarea,select')) return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undoRedo(!e.shiftKey); }
+  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); undoRedo(false); }
+  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveQuick(); }
+  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') { e.preventDefault(); openFile(); }
+  else if (e.key === 'Delete' && R.selected.size) deleteSelected();
+  else if (e.key === 'Escape') window.__native.onBack();
+});
+
+window.addEventListener('resize', () => {
+  const c = S.dw ? R.toWorld(R.W / 2, R.H / 2) : null;
+  R.resize();
+  if (c) { R.view.cx = c[0]; R.view.cy = c[1]; }
+  fullRender();
+});
+
+// tesztekhez / hibakereséshez
+window.__cad = { S, R, loadBytes, undoRedo, setTool, toolPoint, saveAs, dxfBytes, deleteSelected, showLayers, showProps, showSearch };
+
+applyIcons();
+R.resize();
+fullRender();
+showCoords();
+if (native && native.ready) native.ready();

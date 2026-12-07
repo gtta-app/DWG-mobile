@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="hu">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#15181c">
+<title>CAD Néző</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div id="app">
+  <header id="topbar">
+    <button class="ib" id="btnMenu" title="Menü" data-icon="menu"></button>
+    <div id="title"><span id="fileName">Nincs megnyitott rajz</span><span id="dirty" hidden>●</span></div>
+    <button class="ib" id="btnUndo" title="Visszavonás" data-icon="undo" disabled></button>
+    <button class="ib" id="btnRedo" title="Újra" data-icon="redo" disabled></button>
+    <button class="ib" id="btnExtents" title="Teljes nézet" data-icon="extents"></button>
+    <button class="ib" id="btnLayers" title="Rétegek" data-icon="layers"></button>
+  </header>
+
+  <main id="stage">
+    <canvas id="cv"></canvas>
+    <canvas id="ov"></canvas>
+    <div id="welcome">
+      <div class="wl-logo" data-icon="logo"></div>
+      <h1>CAD Néző és Szerkesztő</h1>
+      <p>DWG és DXF rajzok megtekintése, mérése és szerkesztése.</p>
+      <button class="primary big" id="btnWelcomeOpen">Fájl megnyitása</button>
+      <button class="big" id="btnWelcomeNew">Új rajz</button>
+      <p class="hint">Két ujjal: nagyítás és mozgatás · Koppintás: kijelölés · Hosszan nyomva + húzás: ablakos kijelölés</p>
+    </div>
+    <div id="coords"></div>
+    <div id="toast" hidden></div>
+    <div id="result" hidden><div id="resultText"></div><button class="ib small" id="resultClose" data-icon="close"></button></div>
+  </main>
+
+  <div id="cmdbar" hidden>
+    <div id="cmdPrompt"></div>
+    <div class="cmdrow">
+      <input id="cmdInput" type="text" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="x,y  ·  @dx,dy  ·  @táv<szög">
+      <button id="cmdEnter" class="small">OK</button>
+      <button id="cmdClose" class="small" hidden>Zár</button>
+      <button id="cmdDone" class="small primary">Kész</button>
+      <button id="cmdCancel" class="small">Mégse</button>
+    </div>
+  </div>
+
+  <nav id="selbar" hidden>
+    <span id="selCount"></span>
+    <button data-act="props" data-icon="info">Tulajd.</button>
+    <button data-act="move" data-icon="move">Mozgat</button>
+    <button data-act="copy" data-icon="copy">Másol</button>
+    <button data-act="rotate" data-icon="rotate">Forgat</button>
+    <button data-act="delete" data-icon="trash" class="danger">Töröl</button>
+    <button data-act="zoomsel" data-icon="zoomsel">Rá</button>
+    <button data-act="clearsel" data-icon="close">Mégse</button>
+  </nav>
+
+  <nav id="toolbar">
+    <button data-tool="select" data-icon="select" class="on">Kijelöl</button>
+    <button data-toggle="multi" data-icon="multi">Több</button>
+    <button data-tool="measure" data-icon="measure">Mér</button>
+    <button data-tool="area" data-icon="area">Terület</button>
+    <span class="sep"></span>
+    <button data-tool="line" data-icon="line">Vonal</button>
+    <button data-tool="pline" data-icon="pline">Vonallánc</button>
+    <button data-tool="rect" data-icon="rect">Téglalap</button>
+    <button data-tool="circle" data-icon="circle">Kör</button>
+    <button data-tool="arc" data-icon="arc">Ív</button>
+    <button data-tool="text" data-icon="text">Szöveg</button>
+    <button data-tool="point" data-icon="point">Pont</button>
+    <span class="sep"></span>
+    <button data-toggle="snap" data-icon="snap" class="on">Raszter</button>
+    <button data-toggle="ortho" data-icon="ortho">Ortho</button>
+  </nav>
+</div>
+
+<!-- Oldalsó menü -->
+<div id="drawer" class="drawer" hidden>
+  <div class="drawer-panel">
+    <div class="drawer-head">CAD Néző</div>
+    <button data-menu="open" data-icon="open">Megnyitás…</button>
+    <button data-menu="new" data-icon="new">Új rajz</button>
+    <button data-menu="save" data-icon="save">Mentés</button>
+    <button data-menu="saveas" data-icon="save">Mentés másként…</button>
+    <hr>
+    <button data-menu="search" data-icon="search">Szöveg keresése</button>
+    <button data-menu="layers" data-icon="layers">Rétegek</button>
+    <button data-menu="info" data-icon="info">Rajz adatai</button>
+    <hr>
+    <button data-menu="theme" data-icon="theme">Világos / sötét háttér</button>
+    <button data-menu="settings" data-icon="settings">Beállítások</button>
+    <button data-menu="help" data-icon="help">Súgó</button>
+  </div>
+</div>
+
+<!-- Alsó panel (rétegek, tulajdonságok, keresés, stb.) -->
+<div id="sheet" class="sheet" hidden>
+  <div class="sheet-panel">
+    <div class="sheet-head"><span id="sheetTitle"></span><button class="ib" id="sheetClose" data-icon="close"></button></div>
+    <div id="sheetBody"></div>
+  </div>
+</div>
+
+<!-- Párbeszéd -->
+<div id="modal" class="modal" hidden>
+  <div class="modal-box">
+    <div id="modalTitle"></div>
+    <div id="modalBody"></div>
+    <div id="modalButtons"></div>
+  </div>
+</div>
+
+<div id="busy" hidden><div class="spinner"></div><div id="busyText">Betöltés…</div></div>
+<input type="file" id="fileInput" accept=".dwg,.dxf,.DWG,.DXF" hidden>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
