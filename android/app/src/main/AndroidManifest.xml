@@ -52,5 +52,10 @@
                 <data android:mimeType="image/vnd.dxf" />
             </intent-filter>
         </activity>
+        <provider
+            android:name=".ShareProvider"
+            android:authorities="hu.gtta.dwgmobile.share"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

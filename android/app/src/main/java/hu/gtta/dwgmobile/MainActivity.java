@@ -51,6 +51,7 @@ public class MainActivity extends Activity {
     private String pendingSaveName = null;
     private String pendingSaveMime = null;
     private String pendingSaveFormat = null;
+    private boolean pendingSaveExport = false;
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
@@ -280,8 +281,10 @@ public class MainActivity extends Activity {
                         getContentResolver().takePersistableUriPermission(uri,
                                 Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
                     } catch (Exception ignored) { }
-                    currentUri = uri;
-                    currentWritable = true;
+                    if (!pendingSaveExport) {
+                        currentUri = uri;
+                        currentWritable = true;
+                    }
                     saved(true, displayName(uri), null);
                 } catch (Exception e) {
                     saved(false, null, e.getMessage());
@@ -357,11 +360,47 @@ public class MainActivity extends Activity {
                 }).start();
                 return;
             }
+            pendingSaveExport = "export".equals(mode);
             ui.post(() -> launchCreate(bytes, name, mime));
         }
 
         @JavascriptInterface
         public void setDirty(boolean dirty) { }
+
+        /** Az előzőleg saveChunk-kal átadott tartalmat ideiglenes fájlba írja és megnyitja/megosztja. */
+        @JavascriptInterface
+        public void shareCommit(String action, String name, String mime) {
+            final byte[] bytes = saveBuffer == null ? new byte[0] : saveBuffer.toByteArray();
+            saveBuffer = null;
+            ui.post(() -> {
+                try {
+                    java.io.File dir = new java.io.File(getCacheDir(), "share");
+                    if (!dir.exists() && !dir.mkdirs()) throw new IOException("Nem hozható létre: " + dir);
+                    String safe = name.replaceAll("[\\\\/:*?\"<>|]", "_");
+                    java.io.File f = new java.io.File(dir, safe);
+                    try (java.io.FileOutputStream fo = new java.io.FileOutputStream(f)) { fo.write(bytes); }
+                    Uri uri = ShareProvider.uriFor(f);
+                    Intent i;
+                    if ("send".equals(action)) {
+                        i = new Intent(Intent.ACTION_SEND);
+                        i.setType(mime);
+                        i.putExtra(Intent.EXTRA_STREAM, uri);
+                        i.putExtra(Intent.EXTRA_SUBJECT, safe);
+                    } else {
+                        i = new Intent(Intent.ACTION_VIEW);
+                        i.setDataAndType(uri, mime);
+                    }
+                    i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    i.setClipData(android.content.ClipData.newRawUri(safe, uri));
+                    startActivity(Intent.createChooser(i, "send".equals(action) ? "Megosztás" : "Megnyitás ezzel"));
+                    js("window.__native.onShared && window.__native.onShared(true,'')");
+                } catch (android.content.ActivityNotFoundException e) {
+                    js("window.__native.onShared && window.__native.onShared(false," + q("Nincs olyan alkalmazás, ami megnyitja (telepítsd a Google Earth-öt).") + ")");
+                } catch (Exception e) {
+                    js("window.__native.onShared && window.__native.onShared(false," + q(String.valueOf(e.getMessage())) + ")");
+                }
+            });
+        }
 
         @JavascriptInterface
         public void openUrl(String url) {
@@ -401,7 +440,7 @@ public class MainActivity extends Activity {
         pendingSaveMime = mime;
         Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
-        i.setType("application/octet-stream");
+        i.setType(pendingSaveExport && mime != null ? mime : "application/octet-stream");
         i.putExtra(Intent.EXTRA_TITLE, name);
         try {
             startActivityForResult(i, REQ_SAVE);
