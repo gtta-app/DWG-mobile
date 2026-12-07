@@ -1,4 +1,4 @@
-// CAD Néző – fő alkalmazás
+// DWG Mobile – fő alkalmazás
 import { decodeDxfBytes, parseDxf, writeDxf, encodeText, isBinaryDxf, isDwg, NEW_DRAWING_DXF, getStr } from './dxf.js';
 import { Drawing, entType, rawAci, K_TEXT } from './model.js';
 import { Renderer } from './render.js';
@@ -1518,7 +1518,7 @@ async function checkUpdate(silent) {
     busy(null);
     const newer = (info.versionCode && cur.code) ? info.versionCode > cur.code : cmpVer(info.version, cur.name) > 0;
     if (!newer) { if (!silent) toast(`A legfrissebb verziót használod (${cur.name}).`); return; }
-    const apk = info.apk || `https://github.com/${UPDATE_REPO}/raw/${UPDATE_BRANCH}/download/CadNezo.apk`;
+    const apk = info.apk || `https://github.com/${UPDATE_REPO}/raw/${UPDATE_BRANCH}/download/dwg-mobile.apk`;
     const go = await modal('Új verzió érhető el', `<p>Telepített: <b>${esc(cur.name)}</b><br>Elérhető: <b>${esc(info.version)}</b></p>${info.notes ? `<p class="muted">${esc(info.notes).replace(/\n/g, '<br>')}</p>` : ''}<p class="muted">A letöltés után nyisd meg a fájlt a telepítéshez (a rajzaid és beállításaid megmaradnak).</p>`,
       [{ label: 'Később', value: null }, { label: 'Letöltés', value: 'dl', primary: true }]);
     if (go === 'dl') openUrl(apk);

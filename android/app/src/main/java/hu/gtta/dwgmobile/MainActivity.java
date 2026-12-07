@@ -1,4 +1,4 @@
-package hu.cadnezo.app;
+package hu.gtta.dwgmobile;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
@@ -107,7 +107,7 @@ public class MainActivity extends Activity {
         web.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onConsoleMessage(ConsoleMessage m) {
-                android.util.Log.d("CadNezo", m.message() + " (" + m.sourceId() + ":" + m.lineNumber() + ")");
+                android.util.Log.d("DwgMobile", m.message() + " (" + m.sourceId() + ":" + m.lineNumber() + ")");
                 return true;
             }
         });

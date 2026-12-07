@@ -2,5 +2,5 @@
 export const APP_VERSION = '1.1.0';
 export const APP_VERSION_CODE = 3;
 // GitHub tároló, ahonnan a frissítések érkeznek.
-export const UPDATE_REPO = 'gtta-app/CAD-Nezo';
+export const UPDATE_REPO = 'gtta-app/dwg-mobile';
 export const UPDATE_BRANCH = 'main';

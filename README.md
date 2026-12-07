@@ -1,6 +1,6 @@
-# CAD Néző – DWG/DXF néző és szerkesztő Androidra
+# DWG Mobile – DWG/DXF néző és szerkesztő Androidra
 
-## ⬇️ [Letöltés (Android APK)](https://github.com/gtta-app/CAD-Nezo/raw/main/download/CadNezo.apk)
+## ⬇️ [Letöltés (Android APK)](https://github.com/gtta-app/dwg-mobile/raw/main/download/dwg-mobile.apk)
 
 Aktuális verzió: lásd [`download/version.json`](download/version.json). Android 7.0 vagy újabb kell.
 Telepítéskor engedélyezni kell az „ismeretlen forrásból” telepítést. Frissítéskor elég az új APK-t
@@ -21,7 +21,7 @@ a régi fölé telepíteni – vagy az alkalmazásban: **Menü → Frissítés k
 
 ## Új verzió kiadása
 1. `web/js/version.js`: `APP_VERSION` és `APP_VERSION_CODE` növelése (az Android build innen veszi).
-2. `cd android && ./gradlew assembleRelease`, majd az APK másolása: `download/CadNezo.apk`.
+2. `cd android && ./gradlew assembleRelease`, majd az APK másolása: `download/dwg-mobile.apk`.
 3. `download/version.json` frissítése (version, versionCode, notes), commit + push a `main` ágra.
 A telepített alkalmazások a `version.json` alapján jelzik az új verziót.
 

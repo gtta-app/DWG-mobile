@@ -6,10 +6,10 @@ def appVersionName = (versionJs =~ /APP_VERSION = '([^']+)'/)[0][1]
 def appVersionCode = ((versionJs =~ /APP_VERSION_CODE = (\d+)/)[0][1]) as int
 
 android {
-    namespace 'hu.cadnezo.app'
+    namespace 'hu.gtta.dwgmobile'
     compileSdk 35
     defaultConfig {
-        applicationId 'hu.cadnezo.app'
+        applicationId 'hu.gtta.dwgmobile'
         minSdk 24
         targetSdk 35
         versionCode appVersionCode
