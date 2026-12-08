@@ -1,6 +1,6 @@
 {
-  "version": "1.3.3",
-  "versionCode": 8,
+  "version": "1.4.0",
+  "versionCode": 9,
   "apk": "https://github.com/gtta-app/dwg-mobile/raw/main/download/dwg-mobile.apk",
-  "notes": "Legutóbbi rajzok az előlapon és a menüben, egy érintéssel újranyithatók\nRajzolás húzással, megmaradó rétegszűrő\nA frissítés telepítőjét frissítés után törli"
+  "notes": "Időjárás a rajz helyén: aktuális, óránkénti és 7 napos előrejelzés, terepi figyelmeztetések\nGNSSnet.hu: legközelebbi referenciaállomások, állomások a rajzon, tervezett karbantartások, NTRIP beállítások, GNSSnet Monitor\nLegutóbbi rajzok az előlapon"
 }

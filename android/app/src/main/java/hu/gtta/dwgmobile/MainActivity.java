@@ -266,6 +266,67 @@ public class MainActivity extends Activity {
         return false;
     }
 
+    // ---------------- hálózati lekérések (GNSSnet, időjárás) ----------------
+    private static final int HTTP_MAX = 4 * 1024 * 1024;
+
+    private static String readAll(InputStream in) throws IOException {
+        ByteArrayOutputStream bo = new ByteArrayOutputStream();
+        byte[] buf = new byte[16384];
+        int n;
+        while ((n = in.read(buf)) > 0) {
+            bo.write(buf, 0, n);
+            if (bo.size() > HTTP_MAX) throw new IOException("Túl nagy válasz");
+        }
+        return bo.toString("UTF-8");
+    }
+
+    private static String httpsText(String url) throws IOException {
+        java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+        c.setConnectTimeout(15000);
+        c.setReadTimeout(20000);
+        c.setRequestProperty("User-Agent", "DWGMobile");
+        try {
+            int code = c.getResponseCode();
+            if (code != 200) throw new IOException("HTTP " + code);
+            try (InputStream in = c.getInputStream()) { return readAll(in); }
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    /** Az NTRIP caster forrástáblázata (szabványos, hitelesítés nélkül lekérhető lista). */
+    private static String ntripSourcetable(String host, int port) throws IOException {
+        try (java.net.Socket sock = new java.net.Socket()) {
+            sock.connect(new java.net.InetSocketAddress(host, port), 15000);
+            sock.setSoTimeout(20000);
+            String req = "GET / HTTP/1.0\r\nHost: " + host + "\r\nNtrip-Version: Ntrip/2.0\r\nUser-Agent: NTRIP DWGMobile/1.0\r\nConnection: close\r\n\r\n";
+            OutputStream o = sock.getOutputStream();
+            o.write(req.getBytes("US-ASCII"));
+            o.flush();
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            InputStream in = sock.getInputStream();
+            byte[] buf = new byte[16384];
+            int n;
+            try {
+                while ((n = in.read(buf)) > 0) {
+                    bo.write(buf, 0, n);
+                    if (bo.size() > HTTP_MAX) break;
+                    // a tábla végén a caster nem mindig zárja a kapcsolatot
+                    String tail = new String(buf, 0, n, "ISO-8859-1");
+                    if (tail.contains("ENDSOURCETABLE")) break;
+                }
+            } catch (java.net.SocketTimeoutException e) {
+                if (bo.size() == 0) throw e;
+            }
+            String all = bo.toString("UTF-8");
+            if (!all.contains("STR;")) {
+                String first = all.split("\r?\n", 2)[0];
+                throw new IOException("A caster nem küldött forrástáblázatot (" + first + ")");
+            }
+            return all;
+        }
+    }
+
     // ---------------- legutóbbi rajzok ----------------
     private static final int RECENT_MAX = 20;
     private static final long COPY_MAX_BYTES = 60L * 1024 * 1024;
@@ -703,6 +764,32 @@ public class MainActivity extends Activity {
                     js("window.__native.onSaved(false,'','Nem nyitható meg: " + "' + " + q(url) + ")");
                 }
             });
+        }
+
+        /** Lekérés a WebView CORS-korlátozása nélkül, csak engedélyezett gépekről. Válasz: window.__native.onHttp(id, ok, text). */
+        @JavascriptInterface
+        public void httpGet(String id, String url) {
+            new Thread(() -> {
+                String res;
+                boolean ok = false;
+                try {
+                    Uri u = Uri.parse(url);
+                    String host = u.getHost() == null ? "" : u.getHost();
+                    if ("ntrip".equals(u.getScheme()) && (host.equals("ntrip1.gnssnet.hu") || host.equals("ntrip2.gnssnet.hu"))) {
+                        res = ntripSourcetable(host, u.getPort() > 0 ? u.getPort() : 2101);
+                    } else if ("https".equals(u.getScheme()) && (host.equals("www.gnssnet.hu") || host.equals("api.open-meteo.com"))) {
+                        res = httpsText(url);
+                    } else {
+                        throw new IOException("Nem engedélyezett cím");
+                    }
+                    ok = true;
+                } catch (Exception e) {
+                    res = String.valueOf(e.getMessage());
+                }
+                final String body = res;
+                final boolean fok = ok;
+                ui.post(() -> js("window.__native.onHttp && window.__native.onHttp(" + q(id) + "," + fok + "," + q(body) + ")"));
+            }).start();
         }
 
         @JavascriptInterface

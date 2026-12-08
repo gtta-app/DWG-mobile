@@ -40,6 +40,8 @@ const P = {
   route: '<circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/><path d="M7 19h6a3 3 0 000-6h-2a3 3 0 010-6h6"/>',
   gps: '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  cloud: '<path d="M7 18h10a4 4 0 00.5-8A6 6 0 006 9.5 4.3 4.3 0 007 18z"/>',
+  sat: '<path d="M5 19a9 9 0 019-9M5 15a5 5 0 015-5"/><circle cx="5" cy="19" r="1.5"/><rect x="13" y="3" width="5" height="5" rx="1" transform="rotate(45 15.5 5.5)"/><path d="M12 9l3 3"/>',
   update: '<path d="M20 12a8 8 0 01-14.9 4M4 12a8 8 0 0114.9-4"/><path d="M19 3v5h-5M5 21v-5h5"/>',
   logo: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 15l5-5 4 4 3-3 6 6"/><circle cx="16" cy="8" r="1.6"/>',
 };
