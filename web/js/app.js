@@ -13,7 +13,8 @@ import { Basemap, SOURCES, viewCenterWgs } from './basemap.js';
 import { looksLikeEov, wgsToEov, eovToWgs } from './proj.js';
 import { buildKml } from './kml.js';
 import { weatherUrl, weatherHtml } from './weather.js';
-import { GNSSNET, parseSourcetable, stationsFrom, parseMaintenance, distKm, bearing } from './gnss.js';
+import { KP_URL, SCALES_URL, ionoHtml } from './iono.js';
+import { GNSSNET, parseSourcetable, stationsFrom, parseMaintenance, distKm, bearing, trpcData, monitorStationsUrl, monitorIonoUrl, monitorIonoHtml, monitorStations } from './gnss.js';
 import { APP_VERSION, APP_VERSION_CODE, UPDATE_REPO, UPDATE_BRANCH } from './version.js';
 
 const $ = (s) => document.querySelector(s);
@@ -1647,6 +1648,25 @@ function getText(url, timeoutMs = 30000) {
   return fetch(url, { cache: 'no-store' }).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); });
 }
 
+/** Településnév a koordinátából (OpenStreetMap Nominatim), gyorsítótárazva. */
+async function placeName(lat, lon) {
+  const key = lat.toFixed(3) + ',' + lon.toFixed(3);
+  let cache = {};
+  try { cache = JSON.parse(localStorage.getItem('placeNames') || '{}'); } catch (_) {}
+  if (cache[key]) return cache[key];
+  const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}&zoom=14&accept-language=hu`;
+  const j = JSON.parse(await getText(url, 15000));
+  const a = j.address || {};
+  const town = a.city || a.town || a.village || a.municipality || a.hamlet || j.name || '';
+  const part = (a.city_district || a.suburb || a.quarter || '');
+  const res = { town, part: part && part !== town ? part : '', county: a.county || a.state || '', postcode: a.postcode || '' };
+  const keys = Object.keys(cache);
+  if (keys.length > 200) for (const k of keys.slice(0, 100)) delete cache[k];
+  cache[key] = res;
+  try { localStorage.setItem('placeNames', JSON.stringify(cache)); } catch (_) {}
+  return res;
+}
+
 async function showWeather() {
   const pl = placeWgs();
   if (!pl) { modal('Időjárás', '<p>Az időjáráshoz EOV koordinátás rajz kell (vagy kapcsold be a GPS-t).</p>', [{ label: 'OK', value: 1 }]); return; }
@@ -1657,8 +1677,13 @@ async function showWeather() {
     catch (e) { if (native && native.httpGet) txt = await getText(weatherUrl(pl.lat, pl.lon)); else throw e; }
     const d = JSON.parse(txt);
     if (S.sheetName !== 'Időjárás') return;
-    $('#sheetBody').innerHTML = weatherHtml(d, pl.label) + '<div class="btnrow"><button class="small" id="wxRefresh">Frissítés</button></div>';
+    $('#sheetBody').innerHTML = `<div class="wx-place" id="wxPlace">📍 Település keresése…</div>` + weatherHtml(d, pl.label) + '<div class="btnrow"><button class="small" id="wxRefresh">Frissítés</button></div><p class="muted" style="font-size:12px">Településnév: © OpenStreetMap közreműködők (ODbL)</p>';
     $('#wxRefresh').onclick = showWeather;
+    placeName(pl.lat, pl.lon).then((n) => {
+      const el = $('#wxPlace'); if (!el) return;
+      el.innerHTML = n.town ? `📍 <b>${esc(n.town)}</b>${n.part ? ', ' + esc(n.part) : ''}<small>${esc([n.postcode, n.county].filter(Boolean).join(' · '))}</small>` : '📍 Ismeretlen település';
+      $('#sheetTitle').textContent = n.town ? 'Időjárás – ' + n.town : 'Időjárás';
+    }).catch(() => { const el = $('#wxPlace'); if (el) el.textContent = '📍 A településnév nem érhető el'; });
   } catch (e) {
     if (S.sheetName === 'Időjárás') $('#sheetBody').innerHTML = `<p>Az időjárás nem tölthető le: ${esc(e.message || e)}</p><p class="muted">Ellenőrizd az internetkapcsolatot.</p>`;
   }
@@ -1667,26 +1692,30 @@ async function showWeather() {
 // GNSSnet: állomások a forrástáblázatból (gyorsítótárazva 12 órára)
 async function loadGnssStations(force) {
   const cached = S.gnssCache;
-  if (!force && cached && Date.now() - cached.time < 12 * 3600e3) return cached;
-  if (!force) {
-    try {
-      const j = JSON.parse(localStorage.getItem('gnssCache') || 'null');
-      if (j && Date.now() - j.time < 12 * 3600e3) { S.gnssCache = j; return j; }
-    } catch (_) {}
-  }
+  const maxAge = 10 * 60e3; // az állomások állapota gyorsan változhat
+  if (!force && cached && Date.now() - cached.time < maxAge) return cached;
   let lastErr = null;
+  // 1) GNSSnet.hu Monitor: pontos koordináták, élő állapot, műholdszámok
+  try {
+    const st = monitorStations(trpcData(await getText(monitorStationsUrl(), 25000)));
+    if (st.length) {
+      const res = { time: Date.now(), source: 'GNSSnet.hu Monitor', live: true, streams: (cached && cached.streams) || [], stations: st };
+      S.gnssCache = res;
+      return res;
+    }
+  } catch (e) { lastErr = e; }
+  // 2) tartalék: a casterek NTRIP forrástáblázata
   for (const c of GNSSNET.casters) {
     try {
       const txt = await getText(`ntrip://${c.host}:${c.port}/`);
       const streams = parseSourcetable(txt);
       if (!streams.length) throw new Error('üres forrástáblázat');
-      const res = { time: Date.now(), caster: c.label, streams, stations: stationsFrom(streams) };
+      const res = { time: Date.now(), source: 'NTRIP forrástáblázat – ' + c.label, live: false, streams, stations: stationsFrom(streams) };
       S.gnssCache = res;
-      try { localStorage.setItem('gnssCache', JSON.stringify(res)); } catch (_) {}
       return res;
     } catch (e) { lastErr = e; }
   }
-  throw lastErr || new Error('A forrástáblázat nem érhető el');
+  throw lastErr || new Error('Az állomások nem érhetők el');
 }
 
 function drawGnssStations(ctx) {
@@ -1698,7 +1727,7 @@ function drawGnssStations(ctx) {
     const [sx, sy] = R.toScreen(x, y);
     if (sx < -50 || sy < -50 || sx > R.W + 50 || sy > R.H + 50) continue;
     ctx.beginPath(); ctx.moveTo(sx, sy - 11); ctx.lineTo(sx + 9, sy + 6); ctx.lineTo(sx - 9, sy + 6); ctx.closePath();
-    ctx.fillStyle = '#ff7a1a'; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.fillStyle = st.online === false ? '#ff4d4d' : '#ff7a1a'; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.stroke();
     ctx.fillStyle = '#fff'; ctx.strokeStyle = 'rgba(0,0,0,.7)'; ctx.lineWidth = 3;
     ctx.strokeText(st.name, sx + 12, sy + 4); ctx.fillText(st.name, sx + 12, sy + 4);
   }
@@ -1714,6 +1743,10 @@ async function showGnss(force) {
       <button class="primary" id="gnMonitor" data-icon="globe">GNSSnet Monitor (élő állapot)</button>
       <button id="gnShow">${S.showGnss ? 'Állomások elrejtése' : 'Állomások a rajzon'}</button>
     </div>
+    <p class="muted" style="margin:12px 0 4px">Ionoszféra – GNSSnet.hu Monitor</p>
+    <div id="gnIonoMon"><p class="muted">Betöltés…</p></div>
+    <p class="muted" style="margin:12px 0 4px">Geomágneses aktivitás (Kp-index, NOAA)</p>
+    <div id="gnIono"><p class="muted">Betöltés…</p></div>
     <p class="muted" style="margin:12px 0 4px">Legközelebbi referenciaállomások${pl ? '' : ' (nyiss meg EOV rajzot vagy kapcsold be a GPS-t)'}</p>
     <div id="gnNear"><p class="muted">Forrástáblázat letöltése…</p></div>
     <p class="muted" style="margin:12px 0 4px">Tervezett karbantartások</p>
@@ -1738,20 +1771,41 @@ async function showGnss(force) {
     };
   });
   const near = $('#gnNear'), maint = $('#gnMaint');
+  // ionoszféra a GNSSnet.hu Monitorból
+  getText(monitorIonoUrl(6), 25000).then((t) => {
+    if (S.sheetName !== 'GNSSnet.hu') return;
+    $('#gnIonoMon').innerHTML = monitorIonoHtml(trpcData(t));
+  }).catch((e) => {
+    if (S.sheetName !== 'GNSSnet.hu') return;
+    $('#gnIonoMon').innerHTML = `<p class="muted">A Monitor ionoszféra-adata nem érhető el (${esc(e.message || e)}). Nyisd meg a GNSSnet Monitort.</p>`;
+  });
+  // ionoszféra (NOAA Kp)
+  const fetchJson = (u) => fetch(u, { cache: 'no-store' }).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); });
+  Promise.all([fetchJson(KP_URL), fetchJson(SCALES_URL).catch(() => null)]).then(([kp, sc]) => {
+    if (S.sheetName !== 'GNSSnet.hu') return;
+    const el = $('#gnIono'); el.innerHTML = ionoHtml(kp, sc);
+    const ch = el.querySelector('.kp-chart .now'); if (ch) ch.scrollIntoView({ inline: 'center', block: 'nearest' });
+  }).catch((e) => {
+    if (S.sheetName !== 'GNSSnet.hu') return;
+    $('#gnIono').innerHTML = `<p class="muted">Az ionoszféra-adat nem érhető el (${esc(e.message || e)}).</p>`;
+  });
   let stations = [];
   // állomások
   loadGnssStations(!!force).then((g) => {
     if (S.sheetName !== 'GNSSnet.hu') return;
     stations = g.stations;
-    if (!pl) { near.innerHTML = `<p class="muted">${g.stations.length} állomás a forrástáblázatban.</p>`; }
+    if (!pl) { near.innerHTML = `<p class="muted">${g.stations.length} állomás (${esc(g.source)}).</p>`; }
     else {
       const list = g.stations.map(st => ({ st, d: distKm(pl.lat, pl.lon, st.lat, st.lon), b: bearing(pl.lat, pl.lon, st.lat, st.lon) })).sort((a, b) => a.d - b.d).slice(0, 6);
-      near.innerHTML = list.length ? `<div class="kv gn-near">${list.map(({ st, d, b }) => `<div><b>${esc(st.name)}</b></div><div>${d.toLocaleString('hu-HU', { maximumFractionDigits: 1 })} km · ${Math.round(b)}° <span class="gn-mt" data-st="${esc([st.name, ...st.mounts].join('|'))}"></span><br><small class="muted">${esc(st.mounts.slice(0, 4).join(', '))}${st.mounts.length > 4 ? '…' : ''}</small></div>`).join('')}</div>
+      const satTxt = (st) => st.sats ? Object.entries(st.sats).map(([k, [f, t]]) => `${k} ${f ?? '-'}/${t ?? '-'}`).join(' · ') : esc(st.mounts.slice(0, 4).join(', ')) + (st.mounts.length > 4 ? '…' : '');
+      const onl = (st) => st.online === undefined ? '' : st.online ? '<span class="gn-on">● online</span> ' : '<span class="gn-off">● nem működik</span> ';
+      near.innerHTML = list.length ? `<div class="kv gn-near">${list.map(({ st, d, b }) => `<div><b>${esc(st.name)}</b></div><div>${onl(st)}${d.toLocaleString('hu-HU', { maximumFractionDigits: 1 })} km · ${Math.round(b)}° <span class="gn-mt" data-st="${esc([st.name, ...st.mounts].join('|'))}"></span><br><small class="muted">${satTxt(st)}</small></div>`).join('')}</div>
+        <div class="muted" style="font-size:12px">Forrás: ${esc(g.source)}${g.live ? ' (élő)' : ''}${list.some(x => x.st.sats) ? ' · műholdak: fix/követett' : ''}</div>
         <p class="muted">${list[0].d > 35 ? '⚠️ A legközelebbi állomás 35 km-nél messzebb van: egybázisos RTK helyett hálózati korrekciót használj.' : 'Egybázisos (RTK) korrekció a legközelebbi állomásról is használható; hálózati korrekció mindenhol javasolt.'}</p>`
         : '<p class="muted">A forrástáblázatban nincs koordinátás egybázisos adatfolyam.</p>';
     }
     const nets = g.streams.filter(s => s.network_sol);
-    $('#gnMounts').innerHTML = `<p class="muted" style="margin:8px 0 4px">Forrástáblázat (${esc(g.caster)}, ${new Date(g.time).toLocaleString('hu-HU')}): ${g.streams.length} adatfolyam, ebből ${nets.length} hálózati</p>
+    if (g.streams.length) $('#gnMounts').innerHTML = `<p class="muted" style="margin:8px 0 4px">Forrástáblázat (${esc(g.source)}, ${new Date(g.time).toLocaleString('hu-HU')}): ${g.streams.length} adatfolyam, ebből ${nets.length} hálózati</p>
       <div class="kv">${nets.slice(0, 30).map(s => `<div>${esc(s.mount)}</div><div>${esc(s.format)} ${esc(s.nav)}</div>`).join('')}</div>`;
     markMaint();
   }).catch((e) => {

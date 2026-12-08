@@ -1,6 +1,6 @@
 {
-  "version": "1.4.0",
-  "versionCode": 9,
+  "version": "1.4.1",
+  "versionCode": 10,
   "apk": "https://github.com/gtta-app/dwg-mobile/raw/main/download/dwg-mobile.apk",
-  "notes": "Időjárás a rajz helyén: aktuális, óránkénti és 7 napos előrejelzés, terepi figyelmeztetések\nGNSSnet.hu: legközelebbi referenciaállomások, állomások a rajzon, tervezett karbantartások, NTRIP beállítások, GNSSnet Monitor\nLegutóbbi rajzok az előlapon"
+  "notes": "Időjárás: településnév (pl. Nagykarácsony, Fejér megye)\nGNSSnet: ionoszféra a GNSSnet.hu Monitorból (NET1/NET2, 6 órás grafikon), Kp-index és előrejelzés\nGNSSnet: élő állomásállapot és műholdszámok, nem működő állomások pirossal"
 }

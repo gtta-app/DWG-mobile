@@ -284,7 +284,8 @@ public class MainActivity extends Activity {
         java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
         c.setConnectTimeout(15000);
         c.setReadTimeout(20000);
-        c.setRequestProperty("User-Agent", "DWGMobile");
+        c.setRequestProperty("User-Agent", "DWGMobile (+https://github.com/gtta-app/dwg-mobile)");
+        c.setRequestProperty("Accept-Language", "hu");
         try {
             int code = c.getResponseCode();
             if (code != 200) throw new IOException("HTTP " + code);
@@ -777,7 +778,7 @@ public class MainActivity extends Activity {
                     String host = u.getHost() == null ? "" : u.getHost();
                     if ("ntrip".equals(u.getScheme()) && (host.equals("ntrip1.gnssnet.hu") || host.equals("ntrip2.gnssnet.hu"))) {
                         res = ntripSourcetable(host, u.getPort() > 0 ? u.getPort() : 2101);
-                    } else if ("https".equals(u.getScheme()) && (host.equals("www.gnssnet.hu") || host.equals("api.open-meteo.com"))) {
+                    } else if ("https".equals(u.getScheme()) && (host.equals("www.gnssnet.hu") || host.equals("api.open-meteo.com") || host.equals("nominatim.openstreetmap.org") || host.equals("monitor.gnssnet.hu"))) {
                         res = httpsText(url);
                     } else {
                         throw new IOException("Nem engedélyezett cím");

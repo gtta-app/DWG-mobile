@@ -95,3 +95,82 @@ export function parseMaintenance(html) {
   while ((m = re.exec(t))) out.push({ code: m[1], place: m[2], from: m[3], to: m[4], announced: m[5] || '' });
   return out;
 }
+
+// ---------------- GNSSnet.hu Monitor (nyilvános, bejelentkezés nélküli nézet adatai) ----------------
+const MONITOR_API = 'https://monitor.gnssnet.hu/api/trpc/';
+const MONITOR_SERVER = 3; // a Monitor nyilvános nézetének alapértelmezett szervere
+
+function trpcUrl(path, input) {
+  return MONITOR_API + path + '?input=' + encodeURIComponent(JSON.stringify({ json: input }));
+}
+export function trpcData(text) {
+  const j = JSON.parse(text);
+  if (j.error) throw new Error((j.error.json && j.error.json.message) || 'Monitor hiba');
+  return j.result.data.json;
+}
+export function monitorStationsUrl() { return trpcUrl('stationStates.user.get', { serverId: MONITOR_SERVER }); }
+
+// A Monitor oldal a Luxon "yyyy-MM-ddTHH" formátumával küldi az időt (T = helyi idő ÓÓ:pp, itt UTC);
+// a szerver ugyanígy értelmezi, ezért pontosan ezt a formát állítjuk elő.
+function monitorTime(d) {
+  const p = (n) => String(n).padStart(2, '0');
+  const hh = p(d.getUTCHours());
+  return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}${hh}:${p(d.getUTCMinutes())}${hh}`;
+}
+export function monitorIonoUrl(hours = 6) {
+  const end = new Date(), start = new Date(end.getTime() - hours * 3600e3);
+  return trpcUrl('iono.get', { serverId: MONITOR_SERVER, start: monitorTime(start), end: monitorTime(end) });
+}
+
+/** Ionoszféra RMS minősítése a Monitor küszöbei szerint (méter). */
+export function ionoLevel(v) {
+  if (v == null || !Number.isFinite(v)) return { cls: 'bad', text: 'nincs adat' };
+  if (v <= 0.03) return { cls: 'ok', text: 'kedvező' };
+  if (v < 0.05) return { cls: 'warn', text: 'mérsékelt zavar' };
+  return { cls: 'bad', text: 'erős zavar' };
+}
+
+/** Kiugró értékek szűrése (ahogy a Monitor grafikonja is teszi). */
+function cleanIono(rows) {
+  const out = [];
+  for (let i = 0; i < rows.length; i++) {
+    const n = rows[i], nx = rows[i + 1];
+    if (n.rmsIono <= 9e-4 || n.rmsIono > 1) continue;
+    if (nx && Math.abs(nx.rmsIono - n.rmsIono) > 0.005) continue;
+    out.push(n);
+  }
+  return out;
+}
+
+function sparkline(vals, w = 260, h = 46) {
+  if (vals.length < 2) return '';
+  const max = Math.max(0.06, ...vals), min = 0;
+  const pts = vals.map((v, i) => `${(i / (vals.length - 1) * w).toFixed(1)},${(h - (v - min) / (max - min) * h).toFixed(1)}`).join(' ');
+  const y = (v) => (h - v / max * h).toFixed(1);
+  return `<svg class="spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
+    <rect x="0" y="0" width="${w}" height="${y(0.05)}" fill="rgba(255,93,93,.12)"/>
+    <rect x="0" y="${y(0.05)}" width="${w}" height="${(y(0.03) - y(0.05)).toFixed(1)}" fill="rgba(255,160,60,.12)"/>
+    <polyline points="${pts}" fill="none" stroke="#7cc4ff" stroke-width="1.6"/></svg>`;
+}
+
+export function monitorIonoHtml(rows) {
+  const nets = [1, 2].map(id => {
+    const r = cleanIono(rows.filter(x => x.networkId === id).sort((a, b) => a.timestamp < b.timestamp ? -1 : 1));
+    const last = r[r.length - 1];
+    const fresh = last && Date.now() - new Date(last.timestamp).getTime() < 20 * 60e3;
+    const v = last ? last.rmsIono : null;
+    const lv = fresh ? ionoLevel(v) : { cls: 'bad', text: last ? 'nem friss adat' : 'nincs adat' };
+    const mx = r.length ? Math.max(...r.map(x => x.rmsIono)) : null;
+    return `<div class="iono-net"><div class="iono-now ${lv.cls}"><div class="iono-kp">${v != null ? v.toFixed(3) + ' m' : '–'}</div><div><b>NET${id}: ${lv.text}</b><br><small>${last ? 'mérve: ' + new Date(last.timestamp).toLocaleTimeString('hu-HU', { hour: '2-digit', minute: '2-digit' }) : ''}${mx != null ? ' · 6 órás max.: ' + mx.toFixed(3) + ' m' : ''}</small></div></div>${sparkline(r.map(x => x.rmsIono))}</div>`;
+  }).join('');
+  return `${nets}<div class="muted" style="font-size:12px">A GNSSnet.hu hálózati ionoszféra-modelljének RMS hibája (utolsó 6 óra). Monitor szerinti minősítés: ≤ 0,03 m kedvező · 0,03–0,05 m mérsékelt · ≥ 0,05 m erős zavar – ilyenkor a hálózati RTK fix nehezebb, pontatlanabb lehet.</div>`;
+}
+
+/** A Monitor állomásai (a *_RTK nevűek felhasználói oldali ellenőrző pontok, nem referenciaállomások). */
+export function monitorStations(rows) {
+  return rows.filter(r => Number.isFinite(r.latitude) && Number.isFinite(r.longitude) && !/RTK/.test(r.stationName)).map(r => ({
+    name: r.stationName, lat: r.latitude, lon: r.longitude, online: !!r.isOnline, mounts: [],
+    sats: { GPS: [r.gpsFixed, r.gpsTracked], GLO: [r.gloFixed, r.gloTracked], GAL: [r.galFixed, r.galTracked], BDS: [r.bdsFixed, r.bdsTracked] },
+    since: r.timeElapsed || '',
+  }));
+}
