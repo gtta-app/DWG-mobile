@@ -123,3 +123,15 @@ input[type=range] { padding: 0; }
 .recent-item .ri-sub { color: var(--muted); font-size: 12px; }
 .recent-item .ri-del { display: none; color: var(--danger); }
 #recentBox.editing .ri-del { display: inline-flex; }
+
+.wx-now { display: flex; align-items: center; gap: 14px; margin: 8px 0; }
+.wx-big { font-size: 46px; line-height: 1; }
+.wx-t { font-size: 28px; font-weight: 700; }
+.wx-warn { background: rgba(255,184,77,.15); border: 1px solid #ffb84d; border-radius: 10px; padding: 8px 10px; margin: 6px 0; font-size: 14px; }
+.wx-hours { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; }
+.wx-h { flex: 0 0 auto; min-width: 54px; text-align: center; background: var(--panel2); border-radius: 10px; padding: 6px 4px; font-size: 13px; }
+.wx-ic { font-size: 20px; }
+.wx-p { color: #7cc4ff; font-size: 12px; }
+.wx-d { display: grid; grid-template-columns: 1.3fr .6fr 1.1fr 1.4fr .9fr; align-items: center; gap: 6px; padding: 6px 2px; border-bottom: 1px solid #2c3139; font-size: 14px; }
+.wx-dn small { display: block; color: var(--muted); font-size: 11px; }
+.kv a { color: var(--accent); }
