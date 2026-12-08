@@ -1,6 +1,6 @@
 {
-  "version": "1.4.1",
-  "versionCode": 10,
+  "version": "1.4.2",
+  "versionCode": 11,
   "apk": "https://github.com/gtta-app/dwg-mobile/raw/main/download/dwg-mobile.apk",
-  "notes": "Időjárás: településnév (pl. Nagykarácsony, Fejér megye)\nGNSSnet: ionoszféra a GNSSnet.hu Monitorból (NET1/NET2, 6 órás grafikon), Kp-index és előrejelzés\nGNSSnet: élő állomásállapot és műholdszámok, nem működő állomások pirossal"
+  "notes": "Javítás: nagy nagyításnál nem tűnnek el a rajzelemek\nJavítás: papírteres rajzoknál is felismeri az EOV-t\nÚj: koordináta-rendszer választás (EOV, UTM 33N/34N, WGS84, Web Mercator), automatikus felismeréssel"
 }

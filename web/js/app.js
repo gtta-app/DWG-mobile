@@ -10,7 +10,7 @@ import { aciToRgb, rgbCss, COMMON_COLORS } from './aci.js';
 import { polygonArea, polylineLength } from './geom.js';
 import { applyIcons, icon } from './icons.js';
 import { Basemap, SOURCES, viewCenterWgs } from './basemap.js';
-import { looksLikeEov, wgsToEov, eovToWgs } from './proj.js';
+import { CRS, CRS_ORDER, detectCrs, geo, setGeo } from './crs.js';
 import { buildKml } from './kml.js';
 import { weatherUrl, weatherHtml } from './weather.js';
 import { KP_URL, SCALES_URL, ionoHtml } from './iono.js';
@@ -192,7 +192,9 @@ function setDrawing(dw, file) {
   R.setDrawing(dw);
   R.resize();
   R.zoomExtents();
+  resolveCrs();
   if (BM.enabled && !drawingIsEov()) setPhoto(false, true);
+  if (S.gps) gpsStop();
   setTool('select');
   updateTitle();
   updateUndoButtons();
@@ -1480,12 +1482,47 @@ function toggleTheme() {
 }
 
 // ---------------- légifotó, Google Earth ----------------
-function drawingIsEov() {
-  return !!S.dw && looksLikeEov(S.dw.extents(true));
+function drawingIsEov() { return !!S.dw && !!geo.toWgs; } // (név a korábbi kód miatt: „van-e georeferencia”)
+
+// ---------------- koordináta-rendszer ----------------
+function crsStore() { try { return JSON.parse(localStorage.getItem('crsByFile') || '{}'); } catch (_) { return {}; } }
+/** A rajz koordináta-rendszere: a fájlhoz elmentett választás, különben automatikus felismerés. */
+function resolveCrs() {
+  const choice = (S.file && crsStore()[S.file.name]) || 'auto';
+  S.crsChoice = choice;
+  S.crsDetected = S.dw ? detectCrs(S.dw) : null;
+  setGeo(choice === 'auto' ? S.crsDetected : choice === 'none' ? null : choice);
+}
+function crsShort() { return geo.key === 'eov' ? 'EOV' : geo.key === 'utm34' ? 'UTM34' : geo.key === 'utm33' ? 'UTM33' : geo.key === 'wgs84' ? 'WGS84' : geo.key === 'webmerc' ? 'WebMerc' : ''; }
+function needGeo(title) {
+  modal(title, `<p>Ehhez tudni kell, milyen koordináta-rendszerben van a rajz, de ${S.crsChoice === 'none' ? 'ennél a rajznál ki van kapcsolva' : 'nem sikerült automatikusan felismerni'}.</p><p class="muted">Támogatott: EOV, UTM 33N/34N (ETRS89/WGS84), WGS84 fok, Web Mercator.</p>`,
+    [{ label: 'Mégse', value: null }, { label: 'Beállítás…', value: 'set', primary: true }]).then(v => { if (v === 'set') showCrs(); });
+}
+function showCrs() {
+  if (!S.dw) { toast('Nincs megnyitott rajz.'); return; }
+  const det = S.crsDetected;
+  const opt = (k, label, sub) => `<label class="choice" style="display:flex;gap:10px;align-items:center"><input type="radio" name="crs" value="${k}" ${S.crsChoice === k ? 'checked' : ''}><span>${esc(label)}${sub ? `<small>${esc(sub)}</small>` : ''}</span></label>`;
+  openSheet('Koordináta-rendszer', `
+    ${opt('auto', 'Automatikus', det ? 'Felismerve: ' + CRS[det].name : 'Nem ismerhető fel')}
+    ${CRS_ORDER.map(k => opt(k, CRS[k].name, '')).join('')}
+    ${opt('none', 'Nincs georeferencia', 'helyi / ismeretlen koordináták – térképes funkciók kikapcsolva')}
+    <p class="muted">A választás ehhez a fájlhoz megmarad (${esc(S.file.name)}). A légifotó, GPS, KML, Google Earth, időjárás és GNSSnet funkciók ezt használják.</p>`, (body) => {
+    body.addEventListener('change', (ev) => {
+      if (ev.target.name !== 'crs') return;
+      const st = crsStore(); st[S.file.name] = ev.target.value;
+      const keys = Object.keys(st); if (keys.length > 300) delete st[keys[0]];
+      localStorage.setItem('crsByFile', JSON.stringify(st));
+      resolveCrs();
+      if (S.gps) gpsStop();
+      if (BM.enabled && !drawingIsEov()) setPhoto(false, true);
+      fullRender();
+      toast(geo.key ? 'Koordináta-rendszer: ' + CRS[geo.key].name : 'Georeferencia kikapcsolva');
+    });
+  });
 }
 async function setPhoto(on, silent) {
   if (on && !drawingIsEov()) {
-    if (!silent) modal('Légifotó', '<p>A légifotó csak EOV (EPSG:23700) koordinátájú rajzok alá tehető. Ennek a rajznak a koordinátái nem tűnnek EOV-nak.</p>', [{ label: 'OK', value: 1 }]);
+    if (!silent) needGeo('Légifotó');
     on = false;
   }
   if (on && SOURCES[BM.source].needsKey) {
@@ -1515,7 +1552,7 @@ function openUrl(url) {
 }
 function openGoogle(kind) {
   if (!drawingIsEov()) {
-    modal('Google Earth / Térkép', '<p>Ehhez a rajznak EOV koordinátákban kell lennie.</p>', [{ label: 'OK', value: 1 }]);
+    needGeo('Google Earth / Térkép');
     return;
   }
   const c = viewCenterWgs(R);
@@ -1539,7 +1576,7 @@ function updateGpsBtn() {
   if (!S.gps) { el.hidden = true; return; }
   el.hidden = false;
   const p = S.gps.pos;
-  el.textContent = p ? `GPS ±${p.acc < 10 ? p.acc.toFixed(1) : Math.round(p.acc)} m · EOV ${p.x.toFixed(1)}, ${p.y.toFixed(1)}` : 'GPS: helymeghatározás…';
+  el.textContent = p ? `GPS ±${p.acc < 10 ? p.acc.toFixed(1) : Math.round(p.acc)} m · ${crsShort()} ${geo.key === 'wgs84' ? p.x.toFixed(6) + ', ' + p.y.toFixed(6) : p.x.toFixed(1) + ', ' + p.y.toFixed(1)}` : 'GPS: helymeghatározás…';
 }
 function gpsStop() {
   if (S.gps && S.gps.watchId != null) navigator.geolocation.clearWatch(S.gps.watchId);
@@ -1547,7 +1584,7 @@ function gpsStop() {
 }
 function gpsCenter() {
   const p = S.gps && S.gps.pos; if (!p) return;
-  if (R.view.s < 0.5) R.view.s = 2; // kb. 1:500-as nézet, ha nagyon ki volt zoomolva
+  if (R.view.s < 0.5 * (p.upm ? 1 / p.upm : 1)) R.view.s = 2 / (p.upm || 1); // kb. 1:500-as nézet, ha nagyon ki volt zoomolva
   R.view.cx = p.x; R.view.cy = p.y;
   requestRender();
 }
@@ -1555,7 +1592,7 @@ function gpsStart() {
   if (!navigator.geolocation) { modal('GPS', '<p>Ezen az eszközön nem érhető el helymeghatározás.</p>', [{ label: 'OK', value: 1 }]); return; }
   if (!S.dw) { toast('Előbb nyiss meg egy rajzot.'); return; }
   if (!drawingIsEov()) {
-    modal('GPS', '<p>A pozíció megjelenítéséhez a rajznak EOV (EPSG:23700) koordinátákban kell lennie, ez a rajz nem annak tűnik.</p>', [{ label: 'OK', value: 1 }]);
+    needGeo('GPS');
     return;
   }
   S.gps = { follow: true, pos: null, first: true };
@@ -1564,9 +1601,12 @@ function gpsStart() {
   g.watchId = navigator.geolocation.watchPosition((pos) => {
     if (S.gps !== g) return;
     const c = pos.coords;
-    const [x, y] = wgsToEov(c.longitude, c.latitude);
+    const [x, y] = geo.fromWgs(c.longitude, c.latitude);
+    // pontossági kör a rajz egységében (fok alapú rendszernél is helyes)
+    const [x2] = geo.fromWgs(c.longitude + 1e-4, c.latitude);
+    const upm = Math.abs(x2 - x) / (1e-4 * 111320 * Math.cos(c.latitude * Math.PI / 180));
     g.stale = false;
-    g.pos = { x, y, acc: c.accuracy || 0, lon: c.longitude, lat: c.latitude, heading: Number.isFinite(c.heading) && c.speed > 0.5 ? c.heading : null, t: pos.timestamp };
+    g.pos = { x, y, upm, acc: c.accuracy || 0, lon: c.longitude, lat: c.latitude, heading: Number.isFinite(c.heading) && c.speed > 0.5 ? c.heading : null, t: pos.timestamp };
     updateGpsBtn();
     if (g.first) {
       g.first = false;
@@ -1592,7 +1632,7 @@ function gpsToggle() {
 function drawGps(ctx) {
   const p = S.gps && S.gps.pos; if (!p) return;
   const [x, y] = R.toScreen(p.x, p.y);
-  const r = p.acc * R.view.s;
+  const r = p.acc * (p.upm || 1) * R.view.s;
   ctx.save();
   if (r > 10) {
     ctx.beginPath(); ctx.arc(x, y, Math.min(r, 4000), 0, Math.PI * 2);
@@ -1669,7 +1709,7 @@ async function placeName(lat, lon) {
 
 async function showWeather() {
   const pl = placeWgs();
-  if (!pl) { modal('Időjárás', '<p>Az időjáráshoz EOV koordinátás rajz kell (vagy kapcsold be a GPS-t).</p>', [{ label: 'OK', value: 1 }]); return; }
+  if (!pl) { if (S.dw) needGeo('Időjárás'); else toast('Nyiss meg egy rajzot vagy kapcsold be a GPS-t.'); return; }
   openSheet('Időjárás', '<p class="muted">Betöltés…</p>');
   try {
     let txt;
@@ -1723,7 +1763,7 @@ function drawGnssStations(ctx) {
   ctx.save();
   ctx.font = '600 12px Roboto, sans-serif';
   for (const st of S.gnssCache.stations) {
-    const [x, y] = wgsToEov(st.lon, st.lat);
+    const [x, y] = geo.fromWgs(st.lon, st.lat);
     const [sx, sy] = R.toScreen(x, y);
     if (sx < -50 || sy < -50 || sx > R.W + 50 || sy > R.H + 50) continue;
     ctx.beginPath(); ctx.moveTo(sx, sy - 11); ctx.lineTo(sx + 9, sy + 6); ctx.lineTo(sx - 9, sy + 6); ctx.closePath();
@@ -1747,7 +1787,7 @@ async function showGnss(force) {
     <div id="gnIonoMon"><p class="muted">Betöltés…</p></div>
     <p class="muted" style="margin:12px 0 4px">Geomágneses aktivitás (Kp-index, NOAA)</p>
     <div id="gnIono"><p class="muted">Betöltés…</p></div>
-    <p class="muted" style="margin:12px 0 4px">Legközelebbi referenciaállomások${pl ? '' : ' (nyiss meg EOV rajzot vagy kapcsold be a GPS-t)'}</p>
+    <p class="muted" style="margin:12px 0 4px">Legközelebbi referenciaállomások${pl ? '' : ' (nyiss meg georeferált rajzot vagy kapcsold be a GPS-t)'}</p>
     <div id="gnNear"><p class="muted">Forrástáblázat letöltése…</p></div>
     <p class="muted" style="margin:12px 0 4px">Tervezett karbantartások</p>
     <div id="gnMaint"><p class="muted">Betöltés…</p></div>
@@ -1853,7 +1893,7 @@ window.__native.onShared = (ok, msg) => {
 
 function showKmlExport() {
   if (!drawingIsEov()) {
-    modal('KML export', '<p>A KML-hez a rajznak EOV (EPSG:23700) koordinátákban kell lennie, ez a rajz nem annak tűnik.</p>', [{ label: 'OK', value: 1 }]);
+    needGeo('KML export');
     return;
   }
   const dw = S.dw;
@@ -2064,7 +2104,7 @@ $('#drawer').addEventListener('click', async (e) => {
   if (e.target.id === 'drawer') { $('#drawer').hidden = true; return; }
   const b = e.target.closest('[data-menu]'); if (!b) return;
   $('#drawer').hidden = true;
-  const needDw = ['save', 'saveas', 'search', 'layers', 'info', 'kml', 'gps'];
+  const needDw = ['save', 'saveas', 'search', 'layers', 'info', 'kml', 'gps', 'crs'];
   if (needDw.includes(b.dataset.menu) && !S.dw) { toast('Nincs megnyitott rajz.'); return; }
   switch (b.dataset.menu) {
     case 'open': if (await guardDirty()) { S.dirty = false; updateTitle(); openFile(); } break;
@@ -2084,6 +2124,7 @@ $('#drawer').addEventListener('click', async (e) => {
     case 'kml': showKmlExport(); break;
     case 'weather': showWeather(); break;
     case 'gnss': showGnss(false); break;
+    case 'crs': showCrs(); break;
     case 'gps': gpsToggle(); break;
     case 'update': checkUpdate(false); break;
   }

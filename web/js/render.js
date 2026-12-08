@@ -75,8 +75,9 @@ export class Renderer {
     this.entCell = new Map();
     if (!dw) return;
     const ext = dw.extents(false) || [0, 0, 1, 1];
-    this.ox = Math.round((ext[0] + ext[2]) / 2);
-    this.oy = Math.round((ext[1] + ext[3]) / 2);
+    const core = dw.extents(true) || ext;
+    this.ox = Math.round((core[0] + core[2]) / 2);
+    this.oy = Math.round((core[1] + core[3]) / 2);
     const n = dw.entities.length;
     const G = Math.max(1, Math.min(48, Math.ceil(Math.sqrt(n / 150))));
     this.grid = { G, x0: ext[0], y0: ext[1], cw: Math.max((ext[2] - ext[0]) / G, 1e-9), ch: Math.max((ext[3] - ext[1]) / G, 1e-9) };
@@ -169,6 +170,13 @@ export class Renderer {
     }
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
+    // Nagy nagyításnál a világkoordinátás útvonalak (float32) pontatlanok / a vászon eldobja őket:
+    // ilyenkor a látható elemeket képernyő-koordinátában, kivágva rajzoljuk.
+    const g = this.grid;
+    const span = Math.max(g ? g.cw * g.G : 0, g ? g.ch * g.G : 0);
+    if (g && (v.s * Math.max(g.cw, g.ch) > 20000 || v.s * span > 2e6)) {
+      this.renderDeep(ctx, visCells, vb);
+    } else {
     ctx.setTransform(s, 0, 0, -s, tx, ty);
     ctx.lineWidth = 1.1 / v.s;
     // kitöltések, majd vonalak
@@ -189,6 +197,7 @@ export class Renderer {
           }
         }
       }
+    }
     }
     // pontok
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -285,6 +294,13 @@ export class Renderer {
   }
 
   strokePrim(ctx, p) {
+    if (p.k === K_TEXT || p.k === K_POINT) { this.strokePrimOld(ctx, p); return; }
+    ctx.beginPath();
+    this.screenPrim(ctx, p);
+    ctx.stroke();
+  }
+
+  strokePrimOld(ctx, p) {
     ctx.beginPath();
     switch (p.k) {
       case K_LINE: {
@@ -326,6 +342,133 @@ export class Renderer {
       }
     }
     ctx.stroke();
+  }
+
+  /** Egy primitív képernyő-koordinátás, a nézetre kivágott útvonala (pontos nagy nagyításnál is). */
+  screenPrim(path, p) {
+    const M = 40, X0 = -M, Y0 = -M, X1 = this.W + M, Y1 = this.H + M;
+    const v = this.view, W2 = this.W / 2, H2 = this.H / 2;
+    const sx = (x) => (x - v.cx) * v.s + W2, sy = (y) => H2 - (y - v.cy) * v.s;
+    const polyline = (a, closed) => {
+      const n = a.length / 2;
+      let pen = false;
+      const seg = (ax, ay, bx, by) => {
+        // Liang–Barsky kivágás
+        let t0 = 0, t1 = 1;
+        const dx = bx - ax, dy = by - ay;
+        const P = [-dx, dx, -dy, dy], Q = [ax - X0, X1 - ax, ay - Y0, Y1 - ay];
+        for (let i = 0; i < 4; i++) {
+          if (P[i] === 0) { if (Q[i] < 0) { pen = false; return; } continue; }
+          const r = Q[i] / P[i];
+          if (P[i] < 0) { if (r > t1) { pen = false; return; } if (r > t0) t0 = r; }
+          else { if (r < t0) { pen = false; return; } if (r < t1) t1 = r; }
+        }
+        const x0 = ax + t0 * dx, y0 = ay + t0 * dy, x1 = ax + t1 * dx, y1 = ay + t1 * dy;
+        if (!pen || t0 > 0) path.moveTo(x0, y0);
+        path.lineTo(x1, y1);
+        pen = t1 >= 1;
+      };
+      let px = sx(a[0]), py = sy(a[1]);
+      const fx = px, fy = py;
+      for (let i = 1; i < n; i++) { const qx = sx(a[2 * i]), qy = sy(a[2 * i + 1]); seg(px, py, qx, qy); px = qx; py = qy; }
+      if (closed && n > 2) seg(px, py, fx, fy);
+    };
+    switch (p.k) {
+      case K_LINE: polyline(p.p, p.cl); break;
+      case K_ARC: {
+        const rs = p.r * v.s;
+        const cx = sx(p.cx), cy = sy(p.cy);
+        if (rs < 2e4 && Math.abs(cx) < 1e6 && Math.abs(cy) < 1e6) {
+          path.moveTo(cx + rs * Math.cos(p.a0), cy - rs * Math.sin(p.a0));
+          path.arc(cx, cy, rs, -p.a0, -p.a1, true);
+          break;
+        }
+        // nagy sugár: csak a látható szakaszt bontjuk vonalakra
+        let a0 = p.a0, a1 = p.a1;
+        while (a1 <= a0) a1 += 2 * Math.PI;
+        const corners = [[X0, Y0], [X1, Y0], [X0, Y1], [X1, Y1]].map(([x, y]) => Math.atan2(cy - y, x - cx));
+        let wmin, wmax;
+        const inside = cx >= X0 && cx <= X1 && cy >= Y0 && cy <= Y1;
+        if (inside) { wmin = a0; wmax = a1; }
+        else {
+          // a nézet szögtartománya a középpontból (a középpont a nézeten kívül van)
+          const mid = Math.atan2(cy - H2, W2 - cx);
+          const rel = corners.map(c => { let d = c - mid; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; return d; });
+          wmin = mid + Math.min(...rel); wmax = mid + Math.max(...rel);
+        }
+        const step = Math.max(2 * Math.sqrt(0.5 / rs), 1e-9);
+        const pts = [];
+        for (let k = -1; k <= 1; k++) {
+          const lo = Math.max(a0, wmin + 2 * Math.PI * k), hi = Math.min(a1, wmax + 2 * Math.PI * k);
+          if (hi <= lo) continue;
+          const nSeg = Math.min(4000, Math.ceil((hi - lo) / step));
+          const arr = [];
+          for (let i = 0; i <= nSeg; i++) { const t = lo + (hi - lo) * i / nSeg; arr.push(p.cx + p.r * Math.cos(t), p.cy + p.r * Math.sin(t)); }
+          pts.push(arr);
+        }
+        for (const arr of pts) polyline(arr, false);
+        break;
+      }
+      case K_FILL:
+        for (const r of p.rings) {
+          // Sutherland–Hodgman kivágás a képernyő téglalapjára
+          let poly = [];
+          for (let i = 0; i < r.length; i += 2) poly.push([sx(r[i]), sy(r[i + 1])]);
+          const clip = (pl, inside, inter) => {
+            const out = [];
+            for (let i = 0; i < pl.length; i++) {
+              const A = pl[i], B = pl[(i + 1) % pl.length];
+              const ia = inside(A), ib = inside(B);
+              if (ia && ib) out.push(B);
+              else if (ia && !ib) out.push(inter(A, B));
+              else if (!ia && ib) { out.push(inter(A, B)); out.push(B); }
+            }
+            return out;
+          };
+          const ix = (X) => (A, B) => [X, A[1] + (B[1] - A[1]) * (X - A[0]) / (B[0] - A[0])];
+          const iy = (Y) => (A, B) => [A[0] + (B[0] - A[0]) * (Y - A[1]) / (B[1] - A[1]), Y];
+          poly = clip(poly, q => q[0] >= X0, ix(X0));
+          if (poly.length) poly = clip(poly, q => q[0] <= X1, ix(X1));
+          if (poly.length) poly = clip(poly, q => q[1] >= Y0, iy(Y0));
+          if (poly.length) poly = clip(poly, q => q[1] <= Y1, iy(Y1));
+          if (poly.length < 3) continue;
+          path.moveTo(poly[0][0], poly[0][1]);
+          for (let i = 1; i < poly.length; i++) path.lineTo(poly[i][0], poly[i][1]);
+          path.closePath();
+        }
+        break;
+    }
+  }
+
+  /** Nagy nagyítás: a látható elemek képernyő-koordinátás, kivágott kirajzolása színenként kötegelve. */
+  renderDeep(ctx, visCells, vb) {
+    const dw = this.dw, v = this.view;
+    const mx = (vb[2] - vb[0]) * 0.05, my = (vb[3] - vb[1]) * 0.05;
+    const bx0 = vb[0] - mx, by0 = vb[1] - my, bx1 = vb[2] + mx, by1 = vb[3] + my;
+    const batches = new Map();
+    for (const c of visCells) {
+      for (const e of c.ents) {
+        const g = e.geo, b = g.bbox;
+        if (!b || b[2] < bx0 || b[0] > bx1 || b[3] < by0 || b[1] > by1) continue;
+        for (const p of g.prims) {
+          if (p.k === K_TEXT || p.k === K_POINT) continue;
+          if (!dw.layerVisible(g.layer) || !dw.layerVisible(p.lay)) continue;
+          const key = (p.k === K_FILL ? 'F' + (p.alpha || 1) : 'L') + '\u0001' + this.colorOf(p.col, p.lay);
+          let bt = batches.get(key);
+          if (!bt) { bt = { fill: p.k === K_FILL, alpha: p.alpha || 1, css: this.colorOf(p.col, p.lay), path: new Path2D() }; batches.set(key, bt); }
+          this.screenPrim(bt.path, p);
+        }
+      }
+    }
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.lineWidth = 1.1;
+    for (const pass of [true, false]) {
+      for (const bt of batches.values()) {
+        if (bt.fill !== pass) continue;
+        if (pass) { ctx.globalAlpha = bt.alpha < 1 ? bt.alpha : 0.85; ctx.fillStyle = bt.css; ctx.fill(bt.path, 'evenodd'); ctx.globalAlpha = 1; }
+        else { ctx.strokeStyle = bt.css; ctx.stroke(bt.path); }
+      }
+    }
   }
 
   // ---- kiválasztás ----

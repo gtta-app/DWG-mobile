@@ -1,5 +1,6 @@
 // KML export: a kiválasztott rétegek elemei EOV-ból WGS84-be átszámítva.
-import { eovToWgs } from './proj.js';
+import { geo } from './crs.js';
+const eovToWgs = (x, y) => geo.toWgs(x, y);
 import { K_LINE, K_ARC, K_FILL, K_TEXT, K_POINT, BYLAYER, BYBLOCK } from './model.js';
 import { getStr } from './dxf.js';
 
@@ -77,7 +78,7 @@ export function buildKml(dw, opts) {
         const bname = getStr(e.raw, 2, '');
         const atts = (e.subs || []).filter(x => x[0][1].trim() === 'ATTRIB').map(x => [getStr(x, 2, ''), getStr(x, 1, '')]).filter(a => a[1]);
         const name = atts.length ? atts[0][1] : bname;
-        const desc = [`Blokk: ${bname}`, ...atts.map(([t, v]) => `${t}: ${v}`), `EOV: ${s[0].toFixed(2)}, ${s[1].toFixed(2)}`].join('<br>');
+        const desc = [`Blokk: ${bname}`, ...atts.map(([t, v]) => `${t}: ${v}`), `Koordináta: ${s[0].toFixed(geo.key === 'wgs84' ? 7 : 2)}, ${s[1].toFixed(geo.key === 'wgs84' ? 7 : 2)}`].join('<br>');
         marks.push(`<Placemark><name>${xmlEsc(name)}</name><description><![CDATA[${desc.replace(/]]>/g, '')}]]></description><styleUrl>${styleFor(g.prims[0] && g.prims[0].col)}</styleUrl><Point><coordinates>${lon.toFixed(8)},${lat.toFixed(8)},0</coordinates></Point></Placemark>`);
         count++;
         continue;
@@ -109,7 +110,7 @@ export function buildKml(dw, opts) {
           ...polys.map(c => `<Polygon><outerBoundaryIs><LinearRing><coordinates>${c}</coordinates></LinearRing></outerBoundaryIs></Polygon>`),
         ];
         const geom = geomXml.length === 1 ? geomXml[0] : `<MultiGeometry>${geomXml.join('')}</MultiGeometry>`;
-        const desc = `${g.type}${hnd}${len ? `<br>Hossz: ${len.toFixed(2)} m` : ''}`;
+        const desc = `${g.type}${hnd}${len && geo.key !== 'wgs84' && geo.key !== 'webmerc' ? `<br>Hossz: ${len.toFixed(2)} m` : ''}`;
         marks.push(`<Placemark><name>${xmlEsc(lay)}</name><description><![CDATA[${desc}]]></description><styleUrl>${style}</styleUrl>${geom}</Placemark>`);
         count++;
       }
