@@ -1,5 +1,6 @@
 // Légifotó / térkép aláfestés EOV rajzokhoz (Web Mercator csempék, csempénkénti affin illesztéssel).
-import { eovToWgs, wgsToEov, lonLatToTile, tileToLonLat } from './proj.js';
+import { lonLatToTile, tileToLonLat } from './proj.js';
+import { geo, groundDist } from './crs.js';
 
 export const SOURCES = {
   esri: {
@@ -92,11 +93,13 @@ export class Basemap {
     const src = SOURCES[this.source];
     if (src.needsKey && !this.google) return;
     const dpr = R.dpr, v = R.view;
-    const corners = [[0, 0], [R.W, 0], [0, R.H], [R.W, R.H]].map(([sx, sy]) => eovToWgs(...R.toWorld(sx, sy)));
+    if (!geo.toWgs) return;
+    const corners = [[0, 0], [R.W, 0], [0, R.H], [R.W, R.H]].map(([sx, sy]) => geo.toWgs(...R.toWorld(sx, sy)));
     const cLat = (corners[0][1] + corners[3][1]) / 2;
-    if (!(cLat > 40 && cLat < 54)) return;
-    // nagyítási szint: egy csempe-pixel ~ egy képernyő pixel
-    let z = Math.round(Math.log2(156543.03392 * Math.cos(cLat * Math.PI / 180) * v.s * Math.min(dpr, 2) / 1.3));
+    if (!(cLat > -85 && cLat < 85) || !corners.every(c => Number.isFinite(c[0]) && Number.isFinite(c[1]))) return;
+    // nagyítási szint: egy csempe-pixel ~ egy képernyő pixel (képernyő px / terepi méter)
+    const pxPerM = R.W / Math.max(groundDist(corners[0], corners[1]), 1e-6);
+    let z = Math.round(Math.log2(156543.03392 * Math.cos(cLat * Math.PI / 180) * pxPerM * Math.min(dpr, 2) / 1.3));
     z = Math.max(3, Math.min(src.max, z));
     let tx0, tx1, ty0, ty1;
     for (;;) {
@@ -113,9 +116,9 @@ export class Basemap {
     for (let ty = ty0; ty <= ty1; ty++) {
       for (let tx = tx0; tx <= tx1; tx++) {
         // a csempe sarkai EOV-ban
-        const tl = wgsToEov(...tileToLonLat(tx, ty, z));
-        const tr = wgsToEov(...tileToLonLat(tx + 1, ty, z));
-        const bl = wgsToEov(...tileToLonLat(tx, ty + 1, z));
+        const tl = geo.fromWgs(...tileToLonLat(tx, ty, z));
+        const tr = geo.fromWgs(...tileToLonLat(tx + 1, ty, z));
+        const bl = geo.fromWgs(...tileToLonLat(tx, ty + 1, z));
         const [ex, ey] = toDev(tl[0], tl[1]);
         const k = v.s * dpr / 256;
         const a = (tr[0] - tl[0]) * k, b = -(tr[1] - tl[1]) * k;
@@ -146,6 +149,7 @@ export class Basemap {
 /** A nézet közepének WGS84 koordinátája és a látható szélesség méterben. */
 export function viewCenterWgs(R) {
   const c = R.toWorld(R.W / 2, R.H / 2);
-  const [lon, lat] = eovToWgs(c[0], c[1]);
-  return { lon, lat, width: R.W / R.view.s };
+  const [lon, lat] = geo.toWgs(c[0], c[1]);
+  const l = geo.toWgs(...R.toWorld(0, R.H / 2)), r = geo.toWgs(...R.toWorld(R.W, R.H / 2));
+  return { lon, lat, width: groundDist(l, r) };
 }

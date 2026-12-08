@@ -1045,7 +1045,7 @@ export class Drawing {
     let minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity;
     for (const e of this.entities) {
       const b = e.geo && e.geo.bbox;
-      if (!b || e.deleted || !this.layerVisible(e.geo.layer)) continue;
+      if (!b || e.deleted || e.geo.paper || !this.layerVisible(e.geo.layer)) continue;
       if (b[0] < minx) minx = b[0]; if (b[1] < miny) miny = b[1];
       if (b[2] > maxx) maxx = b[2]; if (b[3] > maxy) maxy = b[3];
       xs.push((b[0] + b[2]) / 2); ys.push((b[1] + b[3]) / 2);
