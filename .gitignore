@@ -3,3 +3,9 @@ android/build/
 android/app/build/
 android/local.properties
 tools/node_modules/
+
+# az új aláíró kulcs SOHA ne kerüljön a tárolóba
+*.p12
+*release*.jks
+keystore-new/
+*.idsig

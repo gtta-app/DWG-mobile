@@ -1,0 +1,61 @@
+# Kiadás: ha a web/js/version.js változik a main ágon (vagy kézi indítás),
+# megépíti és kulcsrotációval aláírja az APK-t, frissíti a download/dwg-mobile.apk-t,
+# és kiteszi a webes (iPhone) változatot a gh-pages ágra.
+# Szükséges titkok (Settings → Secrets and variables → Actions):
+#   DWGM_KEYSTORE_B64       – az új kulcs (dwgmobile-release.p12) base64-ben
+#   DWGM_KEYSTORE_PASSWORD  – a kulcs jelszava
+name: Kiadás (APK + webes változat)
+on:
+  push:
+    branches: [main]
+    paths: ['web/js/version.js']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Kulcs megvan?
+        id: key
+        env:
+          KS: ${{ secrets.DWGM_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KS" ]; then echo "ok=true" >> "$GITHUB_OUTPUT"; else
+            echo "::notice::A DWGM_KEYSTORE_B64 titok még nincs beállítva – az automatikus kiadás kimarad."; echo "ok=false" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/setup-java@v4
+        if: steps.key.outputs.ok == 'true'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: APK építése
+        if: steps.key.outputs.ok == 'true'
+        run: cd android && chmod +x gradlew && ./gradlew assembleRelease --no-daemon -q
+      - name: Aláírás (régi + új kulcs, kulcsrotáció)
+        if: steps.key.outputs.ok == 'true'
+        env:
+          KS: ${{ secrets.DWGM_KEYSTORE_B64 }}
+          DWGM_KEYSTORE_PASSWORD: ${{ secrets.DWGM_KEYSTORE_PASSWORD }}
+        run: |
+          echo "$KS" | base64 -d > "$RUNNER_TEMP/dwgmobile-release.p12"
+          DWGM_KEYSTORE="$RUNNER_TEMP/dwgmobile-release.p12" tools/sign-apk.sh android/app/build/outputs/apk/release/app-release.apk download/dwg-mobile.apk
+          rm -f "$RUNNER_TEMP/dwgmobile-release.p12"
+      - name: Webes változat (offline gyorsítótár-lista)
+        if: steps.key.outputs.ok == 'true'
+        run: node tools/build-pwa.mjs
+      - name: Feltöltés (APK a main ágra, web a gh-pages ágra)
+        if: steps.key.outputs.ok == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add download/dwg-mobile.apk web/sw.js
+          git commit -m "Kiadás: APK és webes változat [skip ci]" || echo "nincs változás"
+          git push origin HEAD:main
+          git subtree split --prefix web -b gh-pages-tmp
+          git push -f origin gh-pages-tmp:gh-pages

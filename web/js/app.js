@@ -12,6 +12,8 @@ import { applyIcons, icon } from './icons.js';
 import { Basemap, SOURCES, viewCenterWgs } from './basemap.js';
 import { CRS, CRS_ORDER, detectCrs, geo, setGeo } from './crs.js';
 import { buildKml } from './kml.js';
+import { createAflUi } from './aflui.js';
+import { wgsToEov } from './proj.js';
 import { listRecent, putRecent, getRecentBytes, delRecent, clearRecentAll } from './store.js';
 import { weatherUrl, weatherHtml } from './weather.js';
 import { KP_URL, SCALES_URL, ionoHtml } from './iono.js';
@@ -122,7 +124,7 @@ function openSheet(title, html, onMount) {
   S.sheetName = title;
   if (onMount) onMount($('#sheetBody'));
 }
-function closeSheet() { $('#sheet').hidden = true; S.sheetName = null; }
+function closeSheet() { $('#sheet').hidden = true; S.sheetName = null; const p = $('#sheet .sheet-panel'); if (p) p.classList.remove('tall'); }
 $('#sheetClose').onclick = closeSheet;
 $('#sheet').addEventListener('pointerdown', (e) => { if (e.target.id === 'sheet') closeSheet(); });
 
@@ -1234,6 +1236,7 @@ $('#selbar').addEventListener('click', (e) => {
     case 'rotate': setTool('rotate'); break;
     case 'delete': deleteSelected(); break;
     case 'zoomsel': zoomSelection(); break;
+    case 'nav': navigateTo(); break;
     case 'clearsel': clearSelection(); break;
   }
 });
@@ -1632,6 +1635,58 @@ function openGoogle(kind) {
     openUrl(`https://www.google.com/maps/@?api=1&map_action=map&center=${lat},${lon}&zoom=${zoom}&basemap=satellite`);
   }
 }
+
+// ---------------- navigáció egy elemhez (Google Térkép) ----------------
+function selectionTarget() {
+  const ents = [...R.selected];
+  if (ents.length === 1 && entType(ents[0]) === 'INSERT') {
+    const r = ents[0].raw; const x = parseFloat(getStr(r, 10)), y = parseFloat(getStr(r, 20));
+    if (Number.isFinite(x) && Number.isFinite(y)) return [x, y];
+  }
+  let b = null;
+  for (const e of ents) { const eb = e.geo && e.geo.bbox; if (!eb) continue; b = b ? [Math.min(b[0], eb[0]), Math.min(b[1], eb[1]), Math.max(b[2], eb[2]), Math.max(b[3], eb[3])] : eb.slice(); }
+  return b ? [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2] : null;
+}
+async function navigateTo() {
+  if (!S.dw) { toast('Előbb nyiss meg egy rajzot.'); return; }
+  if (!drawingIsEov()) { needGeo('Navigáció'); return; }
+  const fromSel = R.selected.size > 0;
+  const p = fromSel ? selectionTarget() : [R.view.cx, R.view.cy];
+  if (!p) { toast('A kijelölésnek nincs helye.'); return; }
+  const w = geo.toWgs(p[0], p[1]);
+  const lon = w[0], lat = w[1];
+  if (!Number.isFinite(lat) || Math.abs(lat) > 85) { toast('A pont nem számolható át földrajzi koordinátára.'); return; }
+  const mode = S.settings.navMode || 'driving';
+  const r = await modal('Navigáció', `<p>Útvonal a ${fromSel ? 'kijelölt elemhez' : 'nézet közepéhez (célkereszt)'} a Google Térképpel.</p>
+    <p class="muted">${lat.toFixed(6)}, ${lon.toFixed(6)}</p>
+    <div class="row"><label>Közlekedés</label><select id="navMode">
+      <option value="driving" ${mode === 'driving' ? 'selected' : ''}>autó</option>
+      <option value="walking" ${mode === 'walking' ? 'selected' : ''}>gyalog</option>
+      <option value="bicycling" ${mode === 'bicycling' ? 'selected' : ''}>kerékpár</option></select></div>`,
+  [{ label: 'Mégse', value: null }, { label: 'Pont mutatása', value: 'show' }, { label: 'Útvonal', value: 'go', primary: true }]);
+  if (!r) return;
+  const m = ($('#navMode') || {}).value || mode;
+  S.settings.navMode = m; saveSettings();
+  const ll = `${lat.toFixed(7)},${lon.toFixed(7)}`;
+  if (r === 'go') openUrl(`https://www.google.com/maps/dir/?api=1&destination=${ll}&travelmode=${m}`);
+  else openUrl(`https://www.google.com/maps/search/?api=1&query=${ll}`);
+}
+
+// ---------------- AFL – aknafelvételi lap ----------------
+const aflUi = createAflUi({
+  S, R, openSheet, closeSheet, modal, toast, esc, beginOp, commitOp, fullRender,
+  async loadTemplate() {
+    try {
+      busy('AFL sablon betöltése…');
+      const res = await fetch('templates/afl_sablon.dxf');
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      busy(null);
+      await loadBytes(bytes, 'AFL_uj.dxf', { noRecent: true });
+      return !!S.dw;
+    } catch (e) { busy(null); toast('A sablon nem tölthető be: ' + e.message); return false; }
+  },
+});
 
 // ---------------- GPS helymeghatározás ----------------
 function updateGpsBtn() {
@@ -2232,6 +2287,8 @@ $('#drawer').addEventListener('click', async (e) => {
     case 'earth': openGoogle('earth'); break;
     case 'gmaps': openGoogle('maps'); break;
     case 'kml': showKmlExport(); break;
+    case 'nav': navigateTo(); break;
+    case 'afl': aflUi.start(); break;
     case 'weather': showWeather(); break;
     case 'gnss': showGnss(false); break;
     case 'crs': showCrs(); break;
@@ -2275,7 +2332,7 @@ window.addEventListener('resize', () => {
 });
 
 // tesztekhez / hibakereséshez
-window.__cad = { S, R, BM, setPhoto, checkUpdate, loadBytes, undoRedo, setTool, toolPoint, saveAs, dxfBytes, deleteSelected, showLayers, showProps, showSearch };
+window.__cad = { requestRender, S, R, BM, setPhoto, checkUpdate, loadBytes, undoRedo, setTool, toolPoint, saveAs, dxfBytes, deleteSelected, showLayers, showProps, showSearch };
 
 applyIcons();
 $('#verLabel').textContent = 'Verzió: ' + currentVersion().name;

@@ -155,3 +155,18 @@ input[type=range] { padding: 0; }
 .spark { width: 100%; height: 46px; display: block; background: rgba(60,207,122,.06); border-radius: 6px; margin: 2px 0 8px; }
 .gn-on { color: #3ccf7a; font-size: 12px; }
 .gn-off { color: #ff5d5d; font-size: 12px; font-weight: 600; }
+
+/* AFL – aknafelvételi lap űrlap */
+.sheet-panel.tall { max-height: 94vh; }
+.afl-sec { border-bottom: 1px solid var(--line); padding: 4px 0 8px; }
+.afl-sec > summary { font-weight: 700; padding: 8px 0; cursor: pointer; }
+.afl-sec .row label { flex-basis: 118px; }
+.afl-sec .row > input { width: 0; }
+.seg { display: flex; flex-wrap: wrap; gap: 6px; }
+.seg button.on { background: var(--accent, #3d9bff); color: #fff; border-color: transparent; }
+.afl-duct { border: 1px solid var(--line); border-radius: 10px; padding: 6px; margin: 6px 0; display: flex; flex-direction: column; gap: 6px; }
+.afl-dl { display: flex; gap: 6px; align-items: center; }
+.afl-dl > input { flex: 1; min-width: 0; width: 0; }
+.afl-dl > select { min-width: 0; padding: 8px 6px; }
+.afl-no { min-width: 26px; text-align: right; }
+.afl-del { margin-left: auto; }

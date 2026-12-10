@@ -35,24 +35,28 @@ Androidon is használható Chrome-ból („Alkalmazás telepítése”), de ott 
 - GNSSnet.hu adatok (Menü → GNSSnet.hu adatok): ionoszféra-hatás a GNSSnet.hu Monitorból (NET1/NET2 RMS, 6 órás grafikon, a Monitor küszöbei szerint minősítve) és a NOAA Kp-index előrejelzéssel; legközelebbi referenciaállomások élő állapottal, műholdszámokkal, távolsággal és iránnyal (GNSSnet.hu Monitor, tartalékként a casterek NTRIP forrástáblázata), állomások megjelenítése a rajzon, tervezett karbantartások (www.gnssnet.hu), NTRIP szerverek és korrekciótípusok, ügyfélszolgálat, a GNSSnet.hu Monitor megnyitása.
 - GPS helymeghatározás (felső sáv célkereszt gombja): saját pozíció EOV rajzon, pontossági körrel és haladási iránnyal. 1. érintés: be + követés; elhúzás után érintés: újra középre; követés közben érintés: ki. Rajzoló eszközöknél a parancssor „GPS” gombja a pontot az aktuális pozícióra teszi.
 - Frissítés az alkalmazáson belül (Menü → Frissítés keresése → Frissítés): letölti az új APK-t és az Android telepítővel felülírja a meglévő alkalmazást; az első alkalommal engedélyezni kell az „Ismeretlen alkalmazások telepítése” opciót a DWG Mobile-nak. Minden kiadás ugyanazzal a kulccsal van aláírva és ugyanaz a csomagneve (hu.gtta.dwgmobile), ezért nem kerül fel második példány.
+- AFL – aknafelvételi lap (Menü → AFL lap): táblázatos adatbevitelből megrajzolja a Mátra-Phone AFL lapot a sablon blokkjaival (kék keret, fejléc, aknaadatok, kiterített akna A/B/C/D fallal). Megadható az északra néző fal (a falak égtáját a lapra is kiírja), falanként a mérés kezdő sarka, a csőköteg távolsága a saroktól és mélysége az akna tetejétől (valódi méretvonalakkal), a csövek átmérője/jele, LPE alcsövek, kábel a csőben, felirat/cél (szaggatott keret + mutatóvonal), és a fenéken átmenő kábelek kötés vagy tartalék jellel. Az összesítő („3 m Ø105”, „3 LPE Ø32”) automatikus. Az adatok a lapba mentődnek, a lap később szerkeszthető és újrarajzolható; ha nincs megnyitott AFL rajz, a beépített sablonból (`web/templates/afl_sablon.dxf`) indít újat. EOV/GPS a telefon helyéből kitölthető.
+- Navigáció (kijelölés sáv → Navig., vagy Menü → Navigáció ide): útvonal a kijelölt elemhez (blokknál a beszúrási ponthoz) vagy a nézet közepéhez a Google Térképpel – autó, gyalog vagy kerékpár.
 - Nyomvonal exportálása KML-be (Menü → Nyomvonal exportálása KML-be…): választható rétegek vagy csak a kijelölt elemek, blokkok pontként (attribútumokkal), EOV → WGS84 átszámítás. Megnyitás Google Earth-ben, megosztás, mentés fájlba. A Google Térkép app KML-t közvetlenül nem nyit meg: a My Maps-be (google.com/maps/d) importálva a Térkép appban a Mentett → Térképek alatt jelenik meg.
 - Frissítés keresése: az alkalmazás naponta egyszer magától is ellenőrzi.
 - Mentés: DXF (veszteségmentes – az eredeti fájl minden adata megmarad) vagy DWG (2000–2018).
 
 ## Új verzió kiadása
-1. `web/js/version.js`: `APP_VERSION` és `APP_VERSION_CODE` növelése (az Android build innen veszi).
-2. `cd android && ./gradlew assembleRelease`, majd az APK másolása: `download/dwg-mobile.apk`.
-3. `download/version.json` frissítése (version, versionCode, notes), commit + push a `main` ágra.
-A telepített alkalmazások a `version.json` alapján jelzik az új verziót.
-4. Webes változat: `node tools/build-pwa.mjs` (újragenerálja a `web/sw.js` offline gyorsítótár-listáját), commit, majd a `web/` tartalmát a `gh-pages` ágra kell tenni:
-   `git subtree split --prefix web -b gh-pages-tmp && git push -f origin gh-pages-tmp:gh-pages && git branch -D gh-pages-tmp`.
+1. `web/js/version.js`: `APP_VERSION` és `APP_VERSION_CODE` növelése, `download/version.json` (version, versionCode, notes) frissítése, commit + push a `main` ágra.
+2. A GitHub Actions (`.github/workflows/release.yml`) ilyenkor magától megépíti és aláírja az APK-t, feltölti a `download/dwg-mobile.apk`-t, és kiteszi a webes változatot a `gh-pages` ágra. Kézzel is indítható: Actions → „Kiadás” → Run workflow.
+3. Kézi kiadás (ha kell): `cd android && ./gradlew assembleRelease`, majd `DWGM_KEYSTORE=… DWGM_KEYSTORE_PASSWORD=… tools/sign-apk.sh android/app/build/outputs/apk/release/app-release.apk download/dwg-mobile.apk`; web: `node tools/build-pwa.mjs` és `git subtree split --prefix web -b gh-pages-tmp && git push -f origin gh-pages-tmp:gh-pages`.
+
+### Aláíró kulcs
+- 1.6.0-tól az APK kulcsrotációval van aláírva: Android 9+ az **új, titkos** kulcsot (`dwgmobile-release.p12`, CN=DWG Mobile) ismeri, a régi kulccsal aláírt csomagot már nem fogadja el frissítésként. Android 7–8 a régi kulcsot (`android/keystore/cadnezo.jks`) látja – ez sajnos nyilvános, mert korábban a tárolóba került.
+- Az új kulcs **nincs** a tárolóban. A GitHub Actions a `DWGM_KEYSTORE_B64` (a .p12 base64-ben) és `DWGM_KEYSTORE_PASSWORD` titkokból használja (Settings → Secrets and variables → Actions). A kulcsot és a jelszót őrizd meg biztos helyen: elvesztése után Android 9+ telefonokon csak újratelepítéssel lehet frissíteni.
+- `android/keystore/lineage.bin`: a régi → új kulcs átadási igazolása (nyilvános, nem titok).
 
 ## Felépítés
 - `web/` – az alkalmazás (JS): `dxf.js` (olvasás/írás), `model.js` (geometria), `render.js` (Canvas), `edit.js` (szerkesztés), `app.js` (UI), `worker.js` (DWG↔DXF), `proj.js` (EOV↔WGS84), `basemap.js` (légifotó).
 - `web/sw.js`, `web/manifest.webmanifest`, `web/icons/` – webes (PWA) változat: offline gyorsítótár, telepíthetőség. `web/js/store.js` – legutóbbi rajzok másolata (IndexedDB).
 - `android/` – natív héj (Java, WebView, fájlkezelés). Build: `cd android && ./gradlew assembleRelease`.
 - Könyvtárak: acad-ts (MIT) DWG olvasás/írás; LibreDWG WebAssembly (GPL-3.0) tartalék DWG olvasó.
-- Aláíró kulcs: `android/keystore/cadnezo.jks` (jelszó: cadnezo123) – őrizd meg, a frissítésekhez ugyanez kell.
+- Aláírás: lásd fent (Aláíró kulcs). `tools/sign-apk.sh` – aláírás kulcsrotációval; `tools/make-afl-template.mjs` – AFL sablon készítése egy kitöltött AFL rajzból.
 
 ## Korlátok
 - Csak a modelltér jelenik meg (papírtér-elrendezések nem); 3D testek, képek, OLE tartalma nem látszik, de mentéskor megmarad.

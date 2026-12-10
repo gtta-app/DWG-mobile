@@ -1,6 +1,6 @@
 {
-  "version": "1.5.0",
-  "versionCode": 12,
+  "version": "1.6.0",
+  "versionCode": 13,
   "apk": "https://github.com/gtta-app/dwg-mobile/raw/main/download/dwg-mobile.apk",
-  "notes": "Javítás: rajzolásnál és mérésnél a pont pontosan az ujj alá kerül (nem fölé)\nÚj: nagyító az ujj fölött rajzolás/mérés közben (Beállításokban kikapcsolható)\nÚj: webes változat iPhone-ra, offline is: https://gtta-app.github.io/DWG-mobile/"
+  "notes": "Új: AFL – aknafelvételi lap rajzolása táblázatos adatokból (Menü → AFL lap)\nÚj: navigáció a kijelölt elemhez a Google Térképpel\nBiztonság: új, titkos aláíró kulcs (Android 9+ telefonon a frissítés ugyanúgy megy)"
 }
