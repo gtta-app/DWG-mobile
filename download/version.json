@@ -1,6 +1,6 @@
 {
-  "version": "1.4.2",
-  "versionCode": 11,
+  "version": "1.5.0",
+  "versionCode": 12,
   "apk": "https://github.com/gtta-app/dwg-mobile/raw/main/download/dwg-mobile.apk",
-  "notes": "Javítás: nagy nagyításnál nem tűnnek el a rajzelemek\nJavítás: papírteres rajzoknál is felismeri az EOV-t\nÚj: koordináta-rendszer választás (EOV, UTM 33N/34N, WGS84, Web Mercator), automatikus felismeréssel"
+  "notes": "Javítás: rajzolásnál és mérésnél a pont pontosan az ujj alá kerül (nem fölé)\nÚj: nagyító az ujj fölött rajzolás/mérés közben (Beállításokban kikapcsolható)\nÚj: webes változat iPhone-ra, offline is: https://gtta-app.github.io/DWG-mobile/"
 }

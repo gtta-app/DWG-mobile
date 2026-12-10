@@ -1,4 +1,4 @@
-# DWG Mobile – DWG/DXF néző és szerkesztő Androidra
+# DWG Mobile – DWG/DXF néző és szerkesztő Androidra és iPhone-ra
 
 ## ⬇️ [Letöltés (Android APK)](https://github.com/gtta-app/dwg-mobile/raw/main/download/dwg-mobile.apk)
 
@@ -6,12 +6,25 @@ Aktuális verzió: lásd [`download/version.json`](download/version.json). Andro
 Telepítéskor engedélyezni kell az „ismeretlen forrásból” telepítést. Frissítéskor elég az új APK-t
 a régi fölé telepíteni – vagy az alkalmazásban: **Menü → Frissítés keresése**.
 
+## 📱 iPhone / iPad (webes alkalmazás): https://gtta-app.github.io/DWG-mobile/
+
+Telepítés: nyisd meg a fenti címet **Safariban** → **Megosztás** gomb → **Hozzáadás a főképernyőhöz**.
+Ezután ikonról indul, teljes képernyőn, és az első megnyitás után **internet nélkül is működik**
+(megnyitás, rajzolás, mérés, szerkesztés, mentés, DWG átalakítás, GPS). Internet kell a légifotóhoz,
+az időjáráshoz, a Kp-indexhez és a frissítéshez. Mentés: a megosztás lapon „Mentés a Fájlokba”.
+A legutóbbi rajzokról másolatot tart az eszközön. A GNSSnet.hu élő állomás-/ionoszféra-adatai
+csak az Android változatban jelennek meg (a szerverek nem engedik a böngészőből való lekérést);
+a webes változat a GNSSnet.hu Monitort nyitja meg. Az iOS hosszabb használaton kívüli idő után
+törölheti a webes alkalmazás tárolt adatait – a fontos rajzokat mentsd a Fájlokba.
+Androidon is használható Chrome-ból („Alkalmazás telepítése”), de ott az APK a teljesebb.
+
 ## Funkciók
 - Megnyitás: DXF (ASCII, bináris, R12–2018), DWG (R13–2018; tartalék olvasó: LibreDWG). Fájlkezelőből „Megnyitás ezzel…” is működik.
 - Megjelenítés: vonal, vonallánc, kör, ív, ellipszis, spline, szöveg/MTEXT (ékezetekkel, ANSI_1250 is), blokkok attribútumokkal, sraffozás, méretezés, pont.
 - Navigáció: csippentős nagyítás, húzás, teljes nézet, szövegkeresés (pl. hrsz).
 - Mérés: távolság, terület/kerület, elem adatai (hossz, terület).
 - Szerkesztés: kijelölés (koppintás, ablak), mozgatás, másolás, forgatás, törlés, csúcspont húzás, réteg/szín csere, szöveg és blokkattribútum szerkesztés, visszavonás/újra.
+- Pontos érintés: rajzolásnál és mérésnél a pont pontosan az ujj alá kerül; az ujj fölött megjelenő nagyító (2×) mutatja, mi van alatta. A nagyító és a régi „kurzor az ujj fölött” eltolás a Beállításokban állítható.
 - Rajzolás: vonal, vonallánc, téglalap, kör, 3 pontos ív, szöveg, pont – tárgyraszterrel, ortho móddal, koordináta-bevitellel (`x,y`, `@dx,dy`, `@táv<szög`).
 - Rétegek: be/ki, izolálás, szín, aktuális réteg, új réteg.
 - Légifotó aláfestés EOV (EPSG:23700) rajzokhoz egy gombnyomásra: Esri műholdkép (kulcs nélkül), Google műholdkép (saját Map Tiles API kulccsal), OpenStreetMap. Átlátszóság állítható.
@@ -31,9 +44,12 @@ a régi fölé telepíteni – vagy az alkalmazásban: **Menü → Frissítés k
 2. `cd android && ./gradlew assembleRelease`, majd az APK másolása: `download/dwg-mobile.apk`.
 3. `download/version.json` frissítése (version, versionCode, notes), commit + push a `main` ágra.
 A telepített alkalmazások a `version.json` alapján jelzik az új verziót.
+4. Webes változat: `node tools/build-pwa.mjs` (újragenerálja a `web/sw.js` offline gyorsítótár-listáját), commit, majd a `web/` tartalmát a `gh-pages` ágra kell tenni:
+   `git subtree split --prefix web -b gh-pages-tmp && git push -f origin gh-pages-tmp:gh-pages && git branch -D gh-pages-tmp`.
 
 ## Felépítés
 - `web/` – az alkalmazás (JS): `dxf.js` (olvasás/írás), `model.js` (geometria), `render.js` (Canvas), `edit.js` (szerkesztés), `app.js` (UI), `worker.js` (DWG↔DXF), `proj.js` (EOV↔WGS84), `basemap.js` (légifotó).
+- `web/sw.js`, `web/manifest.webmanifest`, `web/icons/` – webes (PWA) változat: offline gyorsítótár, telepíthetőség. `web/js/store.js` – legutóbbi rajzok másolata (IndexedDB).
 - `android/` – natív héj (Java, WebView, fájlkezelés). Build: `cd android && ./gradlew assembleRelease`.
 - Könyvtárak: acad-ts (MIT) DWG olvasás/írás; LibreDWG WebAssembly (GPL-3.0) tartalék DWG olvasó.
 - Aláíró kulcs: `android/keystore/cadnezo.jks` (jelszó: cadnezo123) – őrizd meg, a frissítésekhez ugyanez kell.
