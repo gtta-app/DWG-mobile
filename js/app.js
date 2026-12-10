@@ -12,6 +12,7 @@ import { applyIcons, icon } from './icons.js';
 import { Basemap, SOURCES, viewCenterWgs } from './basemap.js';
 import { CRS, CRS_ORDER, detectCrs, geo, setGeo } from './crs.js';
 import { buildKml } from './kml.js';
+import { listRecent, putRecent, getRecentBytes, delRecent, clearRecentAll } from './store.js';
 import { weatherUrl, weatherHtml } from './weather.js';
 import { KP_URL, SCALES_URL, ionoHtml } from './iono.js';
 import { GNSSNET, parseSourcetable, stationsFrom, parseMaintenance, distKm, bearing, trpcData, monitorStationsUrl, monitorIonoUrl, monitorIonoHtml, monitorStations } from './gnss.js';
@@ -19,6 +20,8 @@ import { APP_VERSION, APP_VERSION_CODE, UPDATE_REPO, UPDATE_BRANCH } from './ver
 
 const $ = (s) => document.querySelector(s);
 const native = window.AndroidBridge || null;
+const IS_PWA = !native;
+const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
 // ---------------- állapot ----------------
 const S = {
@@ -29,11 +32,13 @@ const S = {
   tool: null,
   toolName: 'select',
   snap: true, ortho: false, multi: false,
-  cursorOffset: 70,
+  cursorOffset: 0,
   measureMarks: null,
-  settings: { light: false, cursorOffset: 70, textHeight: 0, photoSource: 'esri', photoOpacity: 0.85, googleKey: '', lastUpdateCheck: 0 },
+  settings: { light: false, cursorOffset: 0, loupe: true, textHeight: 0, photoSource: 'esri', photoOpacity: 0.85, googleKey: '', lastUpdateCheck: 0 },
 };
 try { Object.assign(S.settings, JSON.parse(localStorage.getItem('cadSettings') || '{}')); } catch (_) {}
+// 1.5.0: a pont pontosan az ujj alá kerül (korábban 70 px-lel fölé) – egyszeri átállítás
+if (!S.settings.touchV2) { S.settings.cursorOffset = 0; S.settings.touchV2 = true; try { localStorage.setItem('cadSettings', JSON.stringify(S.settings)); } catch (_) {} }
 S.cursorOffset = S.settings.cursorOffset;
 
 const R = new Renderer($('#cv'), $('#ov'));
@@ -234,7 +239,9 @@ $('#fileInput').addEventListener('change', async () => {
   const f = $('#fileInput').files[0];
   if (!f) return;
   const buf = new Uint8Array(await f.arrayBuffer());
-  loadBytes(buf, f.name, { canOverwrite: false });
+  $('#fileInput').value = '';
+  await loadBytes(buf, f.name, { canOverwrite: false });
+  if (IS_PWA && S.file && S.file.name === f.name) putRecent(f.name, buf).then(renderRecent).catch(() => {});
 });
 
 // Natív híd visszahívásai
@@ -298,13 +305,43 @@ function deliver(bytes, name, mime, mode) {
     native.saveCommit(mode, name, mime);
     return;
   }
+  webDeliver(bytes, name, mime, /\.(dxf|dwg)$/i.test(name) ? 'save' : 'file').then((ok) => {
+    if (ok) window.__native.onSaved(true, name, '');
+    else window.__native.onSaved(false, name, 'cancel');
+  });
+}
+
+function downloadBytes(bytes, name, mime) {
   const blob = new Blob([bytes], { type: mime });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = name;
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-  window.__native.onSaved(true, name, '');
+}
+
+/**
+ * Webes (PWA) mentés: iPhone-on a megosztó lap („Mentés a Fájlokba”, AirDrop, e-mail…),
+ * máshol letöltés. A megosztáshoz friss érintés kell, ezért egy gombbal indítjuk.
+ */
+async function webDeliver(bytes, name, mime, kind) {
+  busy(null);
+  // a mentett rajz bekerül a legutóbbiak közé (a webes változatban csak így nyitható újra)
+  if (kind === 'save' && IS_PWA) putRecent(name, bytes).then(renderRecent).catch(() => {});
+  let file = null;
+  try { file = new File([bytes], name, { type: mime || 'application/octet-stream' }); } catch (_) {}
+  const canShare = !!(file && navigator.canShare && navigator.canShare({ files: [file] }));
+  if (!canShare) { downloadBytes(bytes, name, mime); return true; }
+  const r = await modal(kind === 'save' ? 'Mentés' : 'Fájl kész', `<p><b>${esc(name)}</b> (${(bytes.length / 1024).toLocaleString('hu-HU', { maximumFractionDigits: 0 })} kB)</p>
+    <p class="muted">${IS_IOS ? 'A megosztás lapon válaszd a <b>„Mentés a Fájlokba”</b> lehetőséget (vagy küldd el e-mailben, AirDrop-pal, Google Earth-be…).' : 'Válaszd ki, hova kerüljön a fájl.'}</p>`,
+  [{ label: 'Mégse', value: null }, ...(IS_IOS ? [] : [{ label: 'Letöltés', value: 'dl' }]), { label: IS_IOS ? 'Mentés / megosztás' : 'Megosztás', value: 'share', primary: true }]);
+  if (r === 'dl') { downloadBytes(bytes, name, mime); return true; }
+  if (r !== 'share') return false;
+  try { await navigator.share({ files: [file], title: name }); return true; }
+  catch (e) {
+    if (e && e.name === 'AbortError') return false;
+    downloadBytes(bytes, name, mime); return true;
+  }
 }
 
 function dxfBytes() {
@@ -872,8 +909,35 @@ R.overlayDraw = (ctx) => {
       ctx.beginPath(); ctx.arc(cur.finger[0], cur.finger[1], 18, 0, Math.PI * 2); ctx.stroke();
     }
     ctx.restore();
+    // nagyító: az ujj alatti rész kinagyítva az ujj fölött, hogy látszódjon, hova kerül a pont
+    if (cur.touch && !cur.finger && S.settings.loupe !== false) drawLoupe(ctx, x, y, cur.snapped);
   }
 };
+function drawLoupe(ctx, x, y, snapped) {
+  const r = 56, z = 2, dpr = R.dpr;
+  let lx = x, ly = y - r - 46;
+  if (ly - r < 4) { ly = y + r + 46; }
+  lx = Math.min(Math.max(lx, r + 4), R.W - r - 4);
+  ctx.save();
+  ctx.beginPath(); ctx.arc(lx, ly, r, 0, Math.PI * 2); ctx.closePath();
+  ctx.fillStyle = R.light ? '#fff' : '#1b1e23'; ctx.fill();
+  ctx.clip();
+  const src = r / z; // forrás fél-méret CSS px-ben
+  try {
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(R.canvas, (x - src) * dpr, (y - src) * dpr, 2 * src * dpr, 2 * src * dpr, lx - r, ly - r, 2 * r, 2 * r);
+    // a gumiszál és a jelölések az overlay vásznon vannak: azok is látsszanak a nagyítóban
+    ctx.drawImage(R.overlay, (x - src) * dpr, (y - src) * dpr, 2 * src * dpr, 2 * src * dpr, lx - r, ly - r, 2 * r, 2 * r);
+  } catch (_) {}
+  ctx.strokeStyle = '#ff4d4d'; ctx.lineWidth = 1.2;
+  ctx.beginPath(); ctx.moveTo(lx - 14, ly); ctx.lineTo(lx + 14, ly); ctx.moveTo(lx, ly - 14); ctx.lineTo(lx, ly + 14); ctx.stroke();
+  if (snapped) { ctx.strokeStyle = '#3ccf7a'; ctx.lineWidth = 2; ctx.strokeRect(lx - 8, ly - 8, 16, 16); }
+  ctx.restore();
+  ctx.save();
+  ctx.beginPath(); ctx.arc(lx, ly, r, 0, Math.PI * 2);
+  ctx.strokeStyle = '#3d9bff'; ctx.lineWidth = 2.5; ctx.stroke();
+  ctx.restore();
+}
 
 // ---------------- gesztusok ----------------
 const stage = $('#stage');
@@ -916,7 +980,7 @@ function aimAt(sx, sy, finger, pointerType) {
   if (S.ortho && last && !snapped) {
     if (Math.abs(w[0] - last[0]) > Math.abs(w[1] - last[1])) w = [w[0], last[1]]; else w = [last[0], w[1]];
   }
-  S.cursor = { w, snapped, finger: off ? [sx, sy] : null };
+  S.cursor = { w, snapped, finger: off ? [sx, sy] : null, touch: pointerType === 'touch' ? [sx, sy] : null };
 }
 
 function showCoords() {
@@ -1437,6 +1501,8 @@ function showInfo() {
 function showSettings() {
   openSheet('Beállítások', `
     <div class="row"><label>Célkereszt eltolás (px)</label><input id="sOff" type="number" min="0" max="200" value="${S.cursorOffset}"></div>
+    <p class="muted" style="margin:0 0 6px">0 = a pont pontosan az ujj alá kerül (ajánlott); nagyobb érték esetén ennyivel fölé.</p>
+    <label class="layer"><input type="checkbox" id="sLoupe" ${S.settings.loupe !== false ? 'checked' : ''}> <span class="nm">Nagyító rajzoláskor (az ujj alatti rész kinagyítva)</span></label>
     <p class="muted">Rajzoláskor a célkereszt ennyivel az ujjad fölött jelenik meg, hogy lásd, hová teszed a pontot. 0 = közvetlenül az ujj alatt.</p>
     <div class="row"><label>Szövegmagasság</label><input id="sTh" type="number" step="any" min="0" value="${S.settings.textHeight || 0}"></div>
     <p class="muted">0 = automatikus (a nagyításhoz igazodik).</p>
@@ -1455,6 +1521,7 @@ function showSettings() {
       if (BM.enabled) setPhoto(true);
       S.cursorOffset = Math.max(0, Math.min(200, parseInt(body.querySelector('#sOff').value, 10) || 0));
       S.settings.cursorOffset = S.cursorOffset;
+      S.settings.loupe = body.querySelector('#sLoupe').checked;
       S.settings.textHeight = parseFloat(body.querySelector('#sTh').value) || 0;
       saveSettings();
       closeSheet();
@@ -1685,6 +1752,7 @@ function getText(url, timeoutMs = 30000) {
       setTimeout(() => { if (httpWaiters.delete(id)) reject(new Error('Időtúllépés')); }, timeoutMs);
     });
   }
+  if (/^ntrip:|\/\/(monitor|www)\.gnssnet\.hu\//.test(url)) return Promise.reject(new Error('a webes (iPhone) változatban nem érhető el, mert a GNSSnet szervere nem engedi a közvetlen lekérést – használd a „GNSSnet Monitor” gombot'));
   return fetch(url, { cache: 'no-store' }).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); });
 }
 
@@ -1885,7 +1953,7 @@ function shareBytes(bytes, name, mime, action) {
     native.shareCommit(action, name, mime);
     return;
   }
-  deliver(bytes, name, mime, 'export');
+  webDeliver(bytes, name, mime, 'file');
 }
 window.__native.onShared = (ok, msg) => {
   if (!ok) modal('KML', `<p>${esc(msg || 'Nem sikerült.')}</p>`, [{ label: 'OK', value: 1 }]);
@@ -1975,8 +2043,13 @@ function showKmlExport() {
 }
 
 // ---------------- legutóbbi rajzok ----------------
-function recentItems() {
+async function recentItems() {
+  if (IS_PWA) return listRecent();
   try { return native && native.getRecent ? JSON.parse(native.getRecent()) : []; } catch (_) { return []; }
+}
+function removeRecentItem(it) {
+  if (IS_PWA) delRecent(it.id).then(renderRecent);
+  else native.removeRecent(it.uri);
 }
 function agoText(t) {
   const d = (Date.now() - t) / 1000;
@@ -1996,19 +2069,26 @@ async function openRecentItem(r) {
   if (!(await guardDirty())) return;
   S.dirty = false; updateTitle();
   closeSheet();
+  if (IS_PWA) {
+    const bytes = await getRecentBytes(r.id).catch(() => null);
+    if (!bytes) { toast('A tárolt másolat már nem érhető el.'); delRecent(r.id).then(renderRecent); return; }
+    await loadBytes(bytes, r.name, { canOverwrite: false });
+    putRecent(r.name, bytes).then(renderRecent).catch(() => {});
+    return;
+  }
   busy('Megnyitás…');
   native.openRecent(r.uri);
 }
 function bindRecentList(el, items) {
   el.onclick = (ev) => {
     const del = ev.target.closest('[data-del]');
-    if (del) { ev.stopPropagation(); native.removeRecent(items[+del.dataset.del].uri); return; }
+    if (del) { ev.stopPropagation(); removeRecentItem(items[+del.dataset.del]); return; }
     const row = ev.target.closest('.recent-item'); if (!row) return;
     openRecentItem(items[+row.dataset.i]);
   };
 }
-function renderRecent() {
-  const items = recentItems();
+async function renderRecent() {
+  const items = await recentItems();
   const box = $('#recentBox');
   box.hidden = !items.length;
   if (!items.length) { box.classList.remove('editing'); return; }
@@ -2016,17 +2096,16 @@ function renderRecent() {
   bindRecentList($('#recentList'), items);
   if (S.sheetName === 'Legutóbbi rajzok') showRecent();
 }
-function showRecent() {
-  const items = recentItems();
-  if (!native || !native.getRecent) { toast('A legutóbbi rajzok listája csak az Android alkalmazásban érhető el.'); return; }
+async function showRecent() {
+  const items = await recentItems();
   openSheet('Legutóbbi rajzok', items.length
-    ? `<div id="recentSheetList" class="editing-ok">${recentHtml(items)}</div><div class="btnrow"><button class="small danger" id="recentClear">Lista törlése</button></div><p class="muted">A × gombbal egy rajz kivehető a listából (a fájl nem törlődik).</p>`
+    ? `<div id="recentSheetList" class="editing-ok">${recentHtml(items)}</div><div class="btnrow"><button class="small danger" id="recentClear">Lista törlése</button></div><p class="muted">A × gombbal egy rajz kivehető a listából (a fájl nem törlődik).${IS_PWA ? ' A webes változat a megnyitott és mentett rajzokról másolatot tart ezen az eszközön.' : ''}</p>`
     : '<p class="muted">Még nincs megnyitott rajz.</p>', (body) => {
     const l = body.querySelector('#recentSheetList');
     if (!l) return;
     l.querySelectorAll('.ri-del').forEach(b => { b.style.display = 'inline-flex'; });
     bindRecentList(l, items);
-    body.querySelector('#recentClear').onclick = async () => { if (await confirmBox('Lista törlése', 'Törlöd a legutóbbi rajzok listáját? (A fájlok megmaradnak.)', 'Törlés')) native.clearRecent(); };
+    body.querySelector('#recentClear').onclick = async () => { if (await confirmBox('Lista törlése', 'Törlöd a legutóbbi rajzok listáját? (A fájlok megmaradnak.)', 'Törlés')) { if (IS_PWA) clearRecentAll().then(() => { closeSheet(); renderRecent(); }); else native.clearRecent(); } };
   });
 }
 window.__native.onRecentChanged = () => renderRecent();
@@ -2050,6 +2129,7 @@ function cmpVer(a, b) {
   return 0;
 }
 async function checkUpdate(silent) {
+  if (IS_PWA) return checkPwaUpdate(silent);
   const cur = currentVersion();
   if (!silent) busy('Frissítés keresése…');
   try {
@@ -2097,6 +2177,36 @@ function checkLegacyApp() {
   } catch (_) {}
 }
 setTimeout(checkLegacyApp, 1500);
+
+// ---------------- webes változat (PWA): offline gyorsítótár és frissítés ----------------
+let swReg = null;
+async function checkPwaUpdate(silent) {
+  if (!swReg) { if (!silent) toast(`Verzió: ${APP_VERSION}`); return; }
+  if (!silent) busy('Frissítés keresése…');
+  try { await swReg.update(); } catch (_) {}
+  busy(null);
+  if (swReg.waiting || swReg.installing) offerReload();
+  else if (!silent) toast(`A legfrissebb verziót használod (${APP_VERSION}).`);
+}
+async function offerReload() {
+  const w = swReg && (swReg.waiting || swReg.installing);
+  const go = await modal('Új verzió', '<p>Letöltődött a DWG Mobile új verziója. Újraindítod most?</p><p class="muted">A nem mentett módosítások elvesznek – előbb ments, ha kell.</p>', [{ label: 'Később', value: null }, { label: 'Újraindítás', value: 'go', primary: true }]);
+  if (go !== 'go') return;
+  if (w) w.postMessage('skipWaiting');
+  setTimeout(() => location.reload(), 400);
+}
+if (IS_PWA && 'serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  navigator.serviceWorker.register('sw.js').then((reg) => {
+    swReg = reg;
+    reg.addEventListener('updatefound', () => {
+      const nw = reg.installing;
+      if (!nw) return;
+      nw.addEventListener('statechange', () => { if (nw.state === 'installed' && navigator.serviceWorker.controller) offerReload(); });
+    });
+  }).catch((e) => console.warn('Service worker:', e));
+}
+// iPhone-on a .dwg/.dxf típust a fájlválasztó nem mindig ismeri: ott minden fájl választható
+if (IS_IOS) $('#fileInput').removeAttribute('accept');
 
 // ---------------- gombok ----------------
 $('#btnMenu').onclick = () => { $('#drawer').hidden = false; };
