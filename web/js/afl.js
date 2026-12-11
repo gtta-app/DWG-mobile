@@ -1,5 +1,5 @@
 // AFL – aknafelvételi lap rajzolása táblázatos adatokból.
-// A lapot a Mátra-Phone AFL sablon blokkjaiból építi fel (_A4_LAP, _A4_KER, _A4_OLDA…D,
+// A lapot az AFL sablon blokkjaiból építi fel (_A4_LAP, _A4_KER, _A4_OLDA…D,
 // _AKNA_AD, _A4_CSOA…D, _CSO_IRA, _CSO_D2/D3/D4, _CSO_FV, _CSO_FV1, _KAB_D2/D3/D4),
 // a rétegek és stílusok a sablonéi. Egy lap 210×297 egység (mm), bal alsó sarka az origó.
 import { getStr, getNum, fmtNum } from './dxf.js';

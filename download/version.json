@@ -1,6 +1,6 @@
 {
-  "version": "1.6.0",
-  "versionCode": 13,
+  "version": "1.6.1",
+  "versionCode": 14,
   "apk": "https://github.com/gtta-app/dwg-mobile/raw/main/download/dwg-mobile.apk",
-  "notes": "Új: AFL – aknafelvételi lap rajzolása táblázatos adatokból (Menü → AFL lap)\nÚj: navigáció a kijelölt elemhez a Google Térképpel\nBiztonság: új, titkos aláíró kulcs (Android 9+ telefonon a frissítés ugyanúgy megy)"
+  "notes": "Javítás: cégnév eltávolítva az AFL szövegeiből\nÚj: AFL – aknafelvételi lap rajzolása táblázatos adatokból (Menü → AFL lap)\nÚj: navigáció a kijelölt elemhez a Google Térképpel\nBiztonság: új, titkos aláíró kulcs (Android 9+ telefonon a frissítés ugyanúgy megy)"
 }
