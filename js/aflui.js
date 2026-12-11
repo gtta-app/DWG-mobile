@@ -219,7 +219,7 @@ export function createAflUi(ctx) {
   async function start() {
     const dw = S.dw;
     if (!dw || !aflReady(dw)) {
-      const r = await modal('AFL lap', `<p>${dw ? 'Ebben a rajzban nincs AFL sablon (kék keret, falak, csőjelek).' : 'Nincs megnyitott rajz.'}</p><p>Új AFL rajzot nyitok a beépített sablonból (Mátra-Phone AFL), és abba rajzolom a lapot.</p>`,
+      const r = await modal('AFL lap', `<p>${dw ? 'Ebben a rajzban nincs AFL sablon (kék keret, falak, csőjelek).' : 'Nincs megnyitott rajz.'}</p><p>Új AFL rajzot nyitok a beépített sablonból, és abba rajzolom a lapot.</p>`,
         [{ label: 'Mégse', value: null }, { label: 'Új AFL rajz', value: 'new', primary: true }]);
       if (r !== 'new') return;
       if (!(await loadTemplate())) return;
