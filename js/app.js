@@ -1675,6 +1675,8 @@ async function navigateTo() {
 // ---------------- AFL – aknafelvételi lap ----------------
 const aflUi = createAflUi({
   S, R, openSheet, closeSheet, modal, toast, esc, beginOp, commitOp, fullRender,
+  /** Az utolsó 15 percen belüli átlagolt GPS mérés (ha volt). */
+  lastGpsAvg() { const r = S.gpsAvgLast; return r && Date.now() - r.t < 15 * 60000 ? r : null; },
   async loadTemplate() {
     try {
       busy('AFL sablon betöltése…');
@@ -1689,19 +1691,28 @@ const aflUi = createAflUi({
 });
 
 // ---------------- GPS helymeghatározás ----------------
+function gpsAccTxt(acc) { return acc < 10 ? acc.toFixed(1) : String(Math.round(acc)); }
+function gpsCoordTxt(x, y) { return geo.key === 'wgs84' ? x.toFixed(7) + ', ' + y.toFixed(7) : x.toFixed(2) + ', ' + y.toFixed(2); }
 function updateGpsBtn() {
   const b = $('#btnGps');
   b.classList.toggle('on', !!S.gps);
   b.classList.toggle('follow', !!(S.gps && S.gps.follow));
   $('#cmdGps').hidden = !(S.gps && S.gps.pos);
+  $('#cmdGpsAvg').hidden = !S.gps;
   const el = $('#gpsInfo');
   if (!S.gps) { el.hidden = true; return; }
   el.hidden = false;
   const p = S.gps.pos;
-  el.textContent = p ? `GPS ±${p.acc < 10 ? p.acc.toFixed(1) : Math.round(p.acc)} m · ${crsShort()} ${geo.key === 'wgs84' ? p.x.toFixed(6) + ', ' + p.y.toFixed(6) : p.x.toFixed(1) + ', ' + p.y.toFixed(1)}` : 'GPS: helymeghatározás…';
+  if (!p) { el.textContent = S.gps.native ? `GPS: műholdak keresése… ${S.gps.sats ? S.gps.sats : ''}` : 'GPS: helymeghatározás…'; return; }
+  const sat = p.used != null ? ` · ${p.used}/${p.visible} műh.${p.dual ? ' L5' : ''}` : '';
+  const avg = S.gpsAvg && S.gpsAvg.running ? ` · átlag ${S.gpsAvg.n} db` : '';
+  el.textContent = `GPS ±${gpsAccTxt(p.acc)} m${sat}${avg} · ${crsShort()} ${gpsCoordTxt(p.x, p.y)}`;
 }
 function gpsStop() {
-  if (S.gps && S.gps.watchId != null) navigator.geolocation.clearWatch(S.gps.watchId);
+  const g = S.gps;
+  if (g && g.watchId != null) navigator.geolocation.clearWatch(g.watchId);
+  if (g && g.native && native) native.gpsStop();
+  if (S.gpsAvg && S.gpsAvg.running) gpsAvgFinish();
   S.gps = null; updateGpsBtn(); R.renderOverlay();
 }
 function gpsCenter() {
@@ -1710,41 +1721,210 @@ function gpsCenter() {
   R.view.cx = p.x; R.view.cy = p.y;
   requestRender();
 }
+/** Egy új mérés (böngészős vagy natív forrásból) feldolgozása. */
+function gpsFix(g, f) {
+  if (S.gps !== g) return;
+  const [x, y] = geo.fromWgs(f.lon, f.lat);
+  // pontossági kör a rajz egységében (fok alapú rendszernél is helyes)
+  const [x2] = geo.fromWgs(f.lon + 1e-4, f.lat);
+  const upm = Math.abs(x2 - x) / (1e-4 * 111320 * Math.cos(f.lat * Math.PI / 180));
+  g.stale = false;
+  g.pos = { x, y, upm, acc: f.acc || 0, lon: f.lon, lat: f.lat, alt: f.alt, heading: Number.isFinite(f.heading) && f.speed > 0.5 ? f.heading : null,
+    speed: f.speed, t: f.t || Date.now(), used: f.used, visible: f.visible, dual: f.dual, cn0: f.cn0 };
+  if (S.gpsAvg && S.gpsAvg.running) gpsAvgAdd(g.pos);
+  updateGpsBtn();
+  if (g.first) {
+    g.first = false;
+    const ext = S.dw && S.dw.extents(true);
+    if (ext && (x < ext[0] - 5000 || x > ext[2] + 5000 || y < ext[1] - 5000 || y > ext[3] + 5000)) toast('A pozíciód kívül esik a rajz területén.', 4000);
+  }
+  if (g.follow) gpsCenter(); else R.renderOverlay();
+}
+function gpsFail(g, code) {
+  if (S.gps !== g) return;
+  const msg = code === 'perm' ? 'Nincs engedély a pontos helymeghatározáshoz. Engedélyezd a Beállítások → Alkalmazások → DWG Mobile → Engedélyek → Hely alatt (a „Pontos hely” legyen bekapcsolva).'
+    : code === 'timeout' ? 'Nem sikerült pozíciót kapni (időtúllépés). Kapcsold be a helymeghatározást, és menj szabad ég alá.'
+    : 'A helymeghatározás nem érhető el. Kapcsold be a telefon helymeghatározását (GPS).';
+  if (code !== 'perm' && g.pos) { g.stale = true; $('#gpsInfo').textContent = 'GPS jel gyenge – utolsó ismert pozíció'; return; } // átmeneti jelvesztés
+  gpsStop();
+  modal('GPS', `<p>${esc(msg)}</p>`, [{ label: 'OK', value: 1 }]);
+}
 function gpsStart() {
-  if (!navigator.geolocation) { modal('GPS', '<p>Ezen az eszközön nem érhető el helymeghatározás.</p>', [{ label: 'OK', value: 1 }]); return; }
-  if (!S.dw) { toast('Előbb nyiss meg egy rajzot.'); return; }
+  const useNative = !!(native && native.gpsStart);
+  if (!useNative && !navigator.geolocation) { modal('GPS', '<p>Ezen az eszközön nem érhető el helymeghatározás.</p>', [{ label: 'OK', value: 1 }]); return false; }
+  if (!S.dw) { toast('Előbb nyiss meg egy rajzot.'); return false; }
   if (!drawingIsEov()) {
     needGeo('GPS');
-    return;
+    return false;
   }
-  S.gps = { follow: true, pos: null, first: true };
+  S.gps = { follow: true, pos: null, first: true, native: useNative };
   const g = S.gps;
   updateGpsBtn();
+  if (useNative) {
+    // Közvetlenül a GPS-chip (LocationManager) – műholdszám, jelerősség, nincs wifi/mobilhálózati becslés.
+    window.__native.onGps = (f) => gpsFix(g, f);
+    window.__native.onGpsError = (code) => {
+      if (code === 'off' && !g.pos) { toast('Kapcsold be a telefon helymeghatározását (GPS)!', 4000); return; }
+      gpsFail(g, code === 'perm' ? 'perm' : 'na');
+    };
+    native.gpsStart();
+    // ha 60 mp alatt sincs fix: valószínűleg épületben vagyunk
+    setTimeout(() => { if (S.gps === g && !g.pos) toast('Még nincs GPS jel – menj szabad ég alá.', 4000); }, 60000);
+    return true;
+  }
   g.watchId = navigator.geolocation.watchPosition((pos) => {
-    if (S.gps !== g) return;
     const c = pos.coords;
-    const [x, y] = geo.fromWgs(c.longitude, c.latitude);
-    // pontossági kör a rajz egységében (fok alapú rendszernél is helyes)
-    const [x2] = geo.fromWgs(c.longitude + 1e-4, c.latitude);
-    const upm = Math.abs(x2 - x) / (1e-4 * 111320 * Math.cos(c.latitude * Math.PI / 180));
-    g.stale = false;
-    g.pos = { x, y, upm, acc: c.accuracy || 0, lon: c.longitude, lat: c.latitude, heading: Number.isFinite(c.heading) && c.speed > 0.5 ? c.heading : null, t: pos.timestamp };
-    updateGpsBtn();
-    if (g.first) {
-      g.first = false;
-      const ext = S.dw.extents(true);
-      if (ext && (x < ext[0] - 5000 || x > ext[2] + 5000 || y < ext[1] - 5000 || y > ext[3] + 5000)) toast('A pozíciód kívül esik a rajz területén.', 4000);
-    }
-    if (g.follow) gpsCenter(); else R.renderOverlay();
-  }, (err) => {
-    if (S.gps !== g) return;
-    const msg = err.code === 1 ? 'Nincs engedély a helymeghatározáshoz. Engedélyezd a Beállítások → Alkalmazások → DWG Mobile → Engedélyek → Hely alatt.'
-      : err.code === 3 ? 'Nem sikerült pozíciót kapni (időtúllépés). Kapcsold be a helymeghatározást, és menj szabad ég alá.'
-      : 'A helymeghatározás nem érhető el. Kapcsold be a telefon helymeghatározását (GPS).';
-    if (err.code !== 1 && g.pos) { g.stale = true; $('#gpsInfo').textContent = 'GPS jel gyenge – utolsó ismert pozíció'; return; } // átmeneti jelvesztés
-    gpsStop();
-    modal('GPS', `<p>${esc(msg)}</p>`, [{ label: 'OK', value: 1 }]);
-  }, { enableHighAccuracy: true, maximumAge: 2000, timeout: 30000 });
+    gpsFix(g, { lat: c.latitude, lon: c.longitude, acc: c.accuracy, alt: c.altitude, heading: c.heading, speed: c.speed, t: pos.timestamp });
+  }, (err) => gpsFail(g, err.code === 1 ? 'perm' : err.code === 3 ? 'timeout' : 'na'),
+  { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 });
+  return true;
+}
+
+// ---------------- GPS pontátlagolás ----------------
+// Álló helyzetben sok mérést gyűjtünk, a gyenge pontosságúakat eldobjuk,
+// a többit 1/acc² súllyal átlagoljuk (helyi méteres síkon), majd a rajz rendszerébe vetítjük.
+const M_LAT = 111320;
+function gpsAvgAdd(p) {
+  const A = S.gpsAvg;
+  if (A.lastT === p.t) return; // ugyanaz a mérés kétszer
+  A.lastT = p.t;
+  A.total++;
+  const lim = Math.max(A.maxAcc ? A.maxAcc : 0, 0) || 15;
+  const best = A.best == null ? p.acc : Math.min(A.best, p.acc);
+  // elvetés: túl gyenge, vagy sokkal rosszabb, mint az eddigi legjobb (pl. épület melletti visszaverődés)
+  if (!(p.acc > 0) || p.acc > lim || p.acc > best * 2.5 + 2) { A.rejected++; gpsAvgRender(); return; }
+  A.best = best;
+  if (A.lat0 == null) { A.lat0 = p.lat; A.lon0 = p.lon; }
+  const e = (p.lon - A.lon0) * M_LAT * Math.cos(A.lat0 * Math.PI / 180), n = (p.lat - A.lat0) * M_LAT;
+  A.pts.push({ e, n, acc: p.acc, alt: p.alt });
+  A.n = A.pts.length;
+  gpsAvgCompute();
+  gpsAvgRender();
+}
+function gpsAvgCompute() {
+  const A = S.gpsAvg;
+  let pts = A.pts;
+  const mean = (arr) => {
+    let sw = 0, se = 0, sn = 0;
+    for (const q of arr) { const w = 1 / (q.acc * q.acc); sw += w; se += w * q.e; sn += w * q.n; }
+    return [se / sw, sn / sw];
+  };
+  let [me, mn] = mean(pts);
+  // második kör: a középtől 3 szórásnál messzebbi kiugró pontok kihagyása
+  if (pts.length >= 8) {
+    const d = pts.map(q => Math.hypot(q.e - me, q.n - mn));
+    const rms = Math.sqrt(d.reduce((s, v) => s + v * v, 0) / d.length);
+    const keep = pts.filter((q, i) => d[i] <= Math.max(3 * rms, 0.3));
+    if (keep.length >= 5 && keep.length < pts.length) { pts = keep; [me, mn] = mean(pts); }
+  }
+  const d2 = pts.map(q => (q.e - me) ** 2 + (q.n - mn) ** 2);
+  const spread = Math.sqrt(d2.reduce((s, v) => s + v, 0) / pts.length);
+  const meanAcc = pts.reduce((s, q) => s + q.acc, 0) / pts.length;
+  const alts = pts.map(q => q.alt).filter(Number.isFinite);
+  const lat = A.lat0 + mn / M_LAT, lon = A.lon0 + me / (M_LAT * Math.cos(A.lat0 * Math.PI / 180));
+  const [x, y] = geo.fromWgs(lon, lat);
+  A.res = { lat, lon, x, y, n: pts.length, spread, meanAcc, alt: alts.length ? alts.reduce((s, v) => s + v, 0) / alts.length : null };
+}
+function gpsAvgFinish() {
+  const A = S.gpsAvg; if (!A) return;
+  A.running = false; clearInterval(A.timer);
+  if (A.res) { A.res.t = Date.now(); S.gpsAvgLast = A.res; }
+  gpsAvgRender(); updateGpsBtn(); R.renderOverlay();
+}
+function gpsAvgText(r) {
+  return `${crsShort()} ${gpsCoordTxt(r.x, r.y)}`;
+}
+function gpsAvgRender() {
+  const A = S.gpsAvg; const body = A && A.body;
+  if (!body || !body.isConnected) return;
+  const el = (id) => body.querySelector(id);
+  const t = Math.round((Date.now() - A.t0) / 1000);
+  const r = A.res;
+  const p = S.gps && S.gps.pos;
+  el('#avgState').innerHTML = A.running
+    ? `<b>Mérés folyamatban: ${t}${A.dur ? ' / ' + A.dur : ''} mp</b> – állj egy helyben, a telefont tartsd vízszintesen, szabad ég alatt.`
+    : (r ? '<b>Kész.</b>' : 'Nem gyűlt elég jó mérés.');
+  if (A.dur) el('#avgBar').style.width = Math.min(100, t / A.dur * 100) + '%';
+  el('#avgStats').innerHTML = `
+    <div class="row"><label>Mérések</label><span>${A.n} jó · ${A.rejected} elvetett · ${A.total} összesen</span></div>
+    ${p && p.used != null ? `<div class="row"><label>Műholdak</label><span>${p.used} használt / ${p.visible} látható${p.cn0 ? ' · jel ' + p.cn0 + ' dB-Hz' : ''}${p.dual ? ' · kétfrekvenciás (L5)' : ''}</span></div>` : ''}
+    ${p ? `<div class="row"><label>Pillanatnyi</label><span>±${gpsAccTxt(p.acc)} m</span></div>` : ''}
+    ${r ? `<div class="row"><label>Átlag</label><span><b>${gpsAvgText(r)}</b></span></div>
+    <div class="row"><label>Szórás</label><span>${r.spread.toFixed(2)} m (a mérések átlagos eltérése a középtől)</span></div>
+    <div class="row"><label>Telefon becslése</label><span>±${gpsAccTxt(r.meanAcc)} m átlagosan</span></div>
+    ${r.alt != null ? `<div class="row"><label>Magasság</label><span>${r.alt.toFixed(1)} m (ellipszoidi, tájékoztató)</span></div>` : ''}` : ''}`;
+  el('#avgStop').hidden = !A.running;
+  el('#avgActions').hidden = A.running || !r;
+  el('#avgUse').hidden = !S.tool || S.toolName === 'select';
+}
+function showGpsAvg() {
+  if (!S.dw) { toast('Nincs megnyitott rajz.'); return; }
+  const dur = S.settings.gpsAvgDur || 60, maxAcc = S.settings.gpsAvgMaxAcc || 15;
+  openSheet('GPS pontátlagolás', `
+    <p class="muted">Egy ponton állva a telefon másodpercenként megméri a helyét; a gyenge méréseket eldobja, a többit pontosság szerint súlyozva átlagolja. Így a véletlen ugrálás jelentősen csökken (a telefon rendszeres hibáját nem tünteti el).</p>
+    <div class="row"><label>Időtartam</label><div class="seg" id="avgDur">${[30, 60, 120, 0].map(v => `<button data-v="${v}" class="small ${v === dur ? 'on' : ''}">${v ? v + ' mp' : 'kézi'}</button>`).join('')}</div></div>
+    <div class="row"><label>Elvetés, ha rosszabb</label><div class="seg" id="avgMax">${[5, 10, 15, 30].map(v => `<button data-v="${v}" class="small ${v === maxAcc ? 'on' : ''}">±${v} m</button>`).join('')}</div></div>
+    <div class="btnrow"><button class="primary" id="avgStart" data-icon="gps">Mérés indítása</button><button id="avgStop" hidden>Befejezés most</button></div>
+    <div class="avg-bar"><div id="avgBar"></div></div>
+    <p id="avgState" class="muted"></p>
+    <div id="avgStats"></div>
+    <div class="btnrow" id="avgActions" hidden>
+      <button class="primary" id="avgUse">Pont a parancsba</button>
+      <button id="avgPoint" data-icon="pin">Pont a rajzba</button>
+      <button id="avgCopy">Koordináták másolása</button>
+    </div>`, (body) => {
+    let sDur = dur, sMax = maxAcc;
+    const seg = (id, set) => body.querySelector(id).addEventListener('click', (e) => {
+      const b = e.target.closest('button'); if (!b) return;
+      body.querySelectorAll(id + ' button').forEach(x => x.classList.toggle('on', x === b)); set(+b.dataset.v);
+    });
+    seg('#avgDur', v => { sDur = v; S.settings.gpsAvgDur = v; saveSettings(); });
+    seg('#avgMax', v => { sMax = v; S.settings.gpsAvgMaxAcc = v; saveSettings(); });
+    if (S.gpsAvg) { S.gpsAvg.body = body; gpsAvgRender(); }
+    body.querySelector('#avgStart').onclick = () => {
+      if (!S.gps && !gpsStart()) return;
+      if (S.gpsAvg && S.gpsAvg.running) clearInterval(S.gpsAvg.timer);
+      const A = S.gpsAvg = { running: true, t0: Date.now(), dur: sDur, maxAcc: sMax, pts: [], n: 0, total: 0, rejected: 0, best: null, res: null, body };
+      A.timer = setInterval(() => {
+        if (S.gpsAvg !== A) { clearInterval(A.timer); return; }
+        if (A.dur && Date.now() - A.t0 >= A.dur * 1000) {
+          gpsAvgFinish();
+          if (A.res) toast(`Átlagolás kész: ${A.res.n} mérés, szórás ${A.res.spread.toFixed(2)} m`, 3500);
+          return;
+        }
+        gpsAvgRender();
+      }, 500);
+      body.querySelector('#avgStart').textContent = 'Újramérés';
+      gpsAvgRender(); updateGpsBtn();
+    };
+    body.querySelector('#avgStop').onclick = () => gpsAvgFinish();
+    body.querySelector('#avgUse').onclick = () => {
+      const r = S.gpsAvg && S.gpsAvg.res; if (!r || !S.tool) return;
+      closeSheet(); toolPoint([r.x, r.y]);
+    };
+    body.querySelector('#avgPoint').onclick = () => {
+      const r = S.gpsAvg && S.gpsAvg.res; if (!r) return;
+      const op = beginOp([]);
+      const e = S.dw.makePoint(r.x, r.y);
+      R.update([e]); commitOp(op, [e]); R.render();
+      toast('Pont elhelyezve az aktuális rétegen.');
+    };
+    body.querySelector('#avgCopy').onclick = () => {
+      const r = S.gpsAvg && S.gpsAvg.res; if (!r) return;
+      const t = `${gpsCoordTxt(r.x, r.y)}\nWGS84: ${r.lat.toFixed(8)}, ${r.lon.toFixed(8)}\n(${r.n} mérés átlaga, szórás ${r.spread.toFixed(2)} m)`;
+      copyText(t);
+    };
+  });
+}
+function copyText(t) {
+  const ok = () => toast('Vágólapra másolva.');
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(ok, () => fallback());
+  else fallback();
+  function fallback() {
+    const ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); ok(); } catch { toast('A másolás nem sikerült.'); }
+    ta.remove();
+  }
 }
 function gpsToggle() {
   if (!S.gps) { gpsStart(); return; }
@@ -1752,6 +1932,13 @@ function gpsToggle() {
   gpsStop();
 }
 function drawGps(ctx) {
+  const ar = S.gpsAvg && S.gpsAvg.res;
+  if (ar && S.dw) {
+    const [ax, ay] = R.toScreen(ar.x, ar.y);
+    ctx.save(); ctx.strokeStyle = '#ff9800'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(ax - 10, ay); ctx.lineTo(ax + 10, ay); ctx.moveTo(ax, ay - 10); ctx.lineTo(ax, ay + 10); ctx.stroke();
+    ctx.beginPath(); ctx.arc(ax, ay, 6, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
+  }
   const p = S.gps && S.gps.pos; if (!p) return;
   const [x, y] = R.toScreen(p.x, p.y);
   const r = p.acc * (p.upm || 1) * R.view.s;
@@ -1781,6 +1968,7 @@ $('#cmdGps').onclick = () => {
   if (p.acc > 20) toast(`Figyelem: a GPS pontossága csak ±${Math.round(p.acc)} m.`, 3500);
   toolPoint([p.x, p.y]);
 };
+$('#cmdGpsAvg').onclick = () => showGpsAvg();
 
 // ---------------- helyhez kötött adatok: időjárás, GNSSnet ----------------
 /** A lekérdezés helye: GPS pozíció, ha be van kapcsolva, különben a nézet közepe. */
@@ -2269,7 +2457,7 @@ $('#drawer').addEventListener('click', async (e) => {
   if (e.target.id === 'drawer') { $('#drawer').hidden = true; return; }
   const b = e.target.closest('[data-menu]'); if (!b) return;
   $('#drawer').hidden = true;
-  const needDw = ['save', 'saveas', 'search', 'layers', 'info', 'kml', 'gps', 'crs'];
+  const needDw = ['save', 'saveas', 'search', 'layers', 'info', 'kml', 'gps', 'gpsavg', 'crs'];
   if (needDw.includes(b.dataset.menu) && !S.dw) { toast('Nincs megnyitott rajz.'); return; }
   switch (b.dataset.menu) {
     case 'open': if (await guardDirty()) { S.dirty = false; updateTitle(); openFile(); } break;
@@ -2293,6 +2481,7 @@ $('#drawer').addEventListener('click', async (e) => {
     case 'gnss': showGnss(false); break;
     case 'crs': showCrs(); break;
     case 'gps': gpsToggle(); break;
+    case 'gpsavg': showGpsAvg(); break;
     case 'update': checkUpdate(false); break;
   }
 });
