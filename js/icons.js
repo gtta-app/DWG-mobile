@@ -11,6 +11,7 @@ const P = {
   area: '<path d="M4 18L7 5l10 3 3 11z"/><path d="M8 15l3-5 4 4" opacity=".5"/>',
   line: '<path d="M4 20L20 4"/><circle cx="4" cy="20" r="1.8"/><circle cx="20" cy="4" r="1.8"/>',
   pline: '<path d="M3 19l5-9 6 5 7-11"/>',
+  sketch: '<path d="M3 18c2.5-4 4-5 5.5-3.5S10 19 12.5 15s2-8 4.5-8 1.5 5 4 3"/><path d="M17.5 3.5l3 3"/>',
   rect: '<rect x="4" y="6" width="16" height="12" rx="1"/>',
   circle: '<circle cx="12" cy="12" r="8"/><path d="M12 12h8" opacity=".6"/>',
   arc: '<path d="M4 18a10 10 0 0116 -9"/><circle cx="4" cy="18" r="1.5"/><circle cx="20" cy="9" r="1.5"/>',

@@ -18,6 +18,7 @@ import { listRecent, putRecent, getRecentBytes, delRecent, clearRecentAll } from
 import { weatherUrl, weatherHtml } from './weather.js';
 import { KP_URL, SCALES_URL, ionoHtml } from './iono.js';
 import { GNSSNET, parseSourcetable, stationsFrom, parseMaintenance, distKm, bearing, trpcData, monitorStationsUrl, monitorIonoUrl, monitorIonoHtml, monitorStations } from './gnss.js';
+import { CORRIGO, corrigoStations, corrigoNews, i95Html } from './corrigo.js';
 import { APP_VERSION, APP_VERSION_CODE, UPDATE_REPO, UPDATE_BRANCH } from './version.js';
 
 const $ = (s) => document.querySelector(s);
@@ -604,6 +605,27 @@ const TOOLS = {
     },
     preview() {},
   }),
+  sketch: () => ({
+    pts: [], stroke: null, finishOnSwitch: false,
+    prompt() { return S.penSeen ? 'Rajzolj szabadkézzel a ceruzával (ujjal mozgatás/nagyítás)' : 'Rajzolj szabadkézzel (ceruzával vagy ujjal)'; },
+    onPoint() {},
+    preview(ctx) {
+      const st = this.stroke; if (!st || st.length < 2) return;
+      ctx.beginPath();
+      st.forEach((p, i) => { const [x, y] = R.toScreen(p[0], p[1]); if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); });
+      ctx.lineWidth = 2; ctx.stroke();
+    },
+    commit() {
+      const st = this.stroke; this.stroke = null;
+      if (!st || st.length < 2) return;
+      let len = 0; for (let i = 1; i < st.length; i++) len += Math.hypot(st[i][0] - st[i - 1][0], st[i][1] - st[i - 1][1]);
+      if (len * R.view.s < 4) return; // csak koppintás volt
+      const pts = simplifyPath(st, 1.0 / R.view.s);
+      const op = beginOp([]);
+      const e = S.dw.makePolyline(pts.flat(), false);
+      R.update([e]); commitOp(op, [e]); R.render();
+    },
+  }),
   point: () => ({
     pts: [], prompt() { return 'Pont helye:'; },
     onPoint(p) {
@@ -943,6 +965,36 @@ function drawLoupe(ctx, x, y, snapped) {
 
 // ---------------- gesztusok ----------------
 const stage = $('#stage');
+/** Douglas–Peucker egyszerűsítés (tol: világ-egységben). */
+function simplifyPath(pts, tol) {
+  if (pts.length < 3) return pts.slice();
+  const keep = new Uint8Array(pts.length); keep[0] = keep[pts.length - 1] = 1;
+  const stack = [[0, pts.length - 1]];
+  while (stack.length) {
+    const [a, b] = stack.pop();
+    const [ax, ay] = pts[a], [bx, by] = pts[b];
+    const dx = bx - ax, dy = by - ay, L = Math.hypot(dx, dy) || 1e-12;
+    let md = -1, mi = -1;
+    for (let i = a + 1; i < b; i++) {
+      const d = Math.abs((pts[i][0] - ax) * dy - (pts[i][1] - ay) * dx) / L;
+      if (d > md) { md = d; mi = i; }
+    }
+    if (md > tol) { keep[mi] = 1; stack.push([a, mi], [mi, b]); }
+  }
+  return pts.filter((_, i) => keep[i]);
+}
+// ---- ceruza (Apple Pencil, S Pen és más aktív tollak) ----
+// Ceruzás módban a ceruza rajzol/jelöl ki, az ujj csak mozgat és nagyít (tenyérkizárás).
+function penModeOn() {
+  const m = S.settings.penMode || 'auto';
+  return m === 'on' || (m === 'auto' && !!S.penSeen);
+}
+function notePen() {
+  if (S.penSeen) return;
+  S.penSeen = true;
+  if ((S.settings.penMode || 'auto') === 'auto') toast('Ceruza észlelve: a ceruza rajzol, az ujj mozgat és nagyít.', 3500);
+  if (S.tool) $('#cmdPrompt').textContent = S.tool.prompt();
+}
 const ptrs = new Map();
 let gesture = null; // { kind: 'pan'|'pinch'|'pending'|'aim'|'window'|'grip', ... }
 let lpTimer = 0;
@@ -995,9 +1047,19 @@ function showCoords() {
 
 stage.addEventListener('pointerdown', (e) => {
   if (!S.dw) return;
+  const pen = e.pointerType === 'pen';
+  if (pen) notePen();
+  const penMode = penModeOn();
+  // tenyérkizárás: amíg a ceruza a kijelzőn van, az érintéseket figyelmen kívül hagyjuk
+  if (penMode && e.pointerType === 'touch' && [...ptrs.values()].some(p => p.pen)) return;
+  if (pen && ptrs.size) {
+    // a ceruza átveszi az irányítást a (tenyér)érintésektől
+    for (const id of ptrs.keys()) { try { stage.releasePointerCapture(id); } catch (_) {} }
+    ptrs.clear(); gesture = null; S.window = null;
+  }
   stage.setPointerCapture(e.pointerId);
   const [x, y] = localXY(e);
-  ptrs.set(e.pointerId, { x, y, sx: x, sy: y });
+  ptrs.set(e.pointerId, { x, y, sx: x, sy: y, pen });
   clearTimeout(lpTimer);
   if (ptrs.size === 2) {
     const [a, b] = [...ptrs.values()];
@@ -1009,6 +1071,22 @@ stage.addEventListener('pointerdown', (e) => {
   }
   if (ptrs.size > 2) return;
   if (e.pointerType === 'mouse' && e.button !== 0) { gesture = { kind: 'pan', last: [x, y] }; return; }
+  // ceruzás módban az egy ujj csak mozgat
+  if (penMode && e.pointerType === 'touch') { gesture = { kind: 'pan', last: [x, y] }; return; }
+  if (pen && (e.button === 5 || (e.buttons & 32))) {
+    // a ceruza radír vége: amin áthúzod, az törlődik
+    gesture = { kind: 'erase', hits: new Set() };
+    eraseAt(x, y, gesture.hits);
+    return;
+  }
+  if (pen && (e.buttons & 2)) { gesture = { kind: 'pan', last: [x, y] }; return; } // oldalgomb + húzás: mozgatás
+  if (S.toolName === 'sketch' && S.tool) {
+    S.cursor = null;
+    gesture = { kind: 'sketch' };
+    S.tool.stroke = [R.toWorld(x, y)];
+    R.renderOverlay();
+    return;
+  }
   if (S.tool) {
     gesture = { kind: 'aim', pt: e.pointerType, sx: x, sy: y, moved: false };
     aimAt(x, y, true, e.pointerType);
@@ -1029,6 +1107,7 @@ stage.addEventListener('pointerdown', (e) => {
     }
   }
   gesture = { kind: 'pending', x, y, last: [x, y], t: Date.now(), pt: e.pointerType };
+  if (pen) return; // ceruzával a húzás azonnal ablakos kijelölés (lásd pointermove), nincs hosszú nyomás
   lpTimer = setTimeout(() => {
     if (gesture && gesture.kind === 'pending') {
       gesture = { kind: 'window', pt: e.pointerType };
@@ -1043,13 +1122,31 @@ stage.addEventListener('pointermove', (e) => {
   const [x, y] = localXY(e);
   const p = ptrs.get(e.pointerId);
   if (!p) {
-    // egér lebegtetés: célkereszt az eszközöknél
-    if (e.pointerType === 'mouse' && S.tool && S.dw) { aimAt(x, y, false, 'mouse'); R.renderOverlay(); showCoords(); }
+    // egér / ceruza lebegtetés: célkereszt és illesztés előnézet az eszközöknél
+    if ((e.pointerType === 'mouse' || e.pointerType === 'pen') && S.tool && S.dw && S.toolName !== 'sketch' && S.toolName !== 'select') {
+      if (e.pointerType === 'pen') notePen();
+      aimAt(x, y, false, e.pointerType); S.cursor.hover = true; R.renderOverlay(); showCoords();
+    }
     return;
   }
   p.x = x; p.y = y;
   if (!gesture) return;
   switch (gesture.kind) {
+    case 'sketch': {
+      const t = S.tool; if (!t || !t.stroke) break;
+      const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
+      const r = stage.getBoundingClientRect();
+      for (const ce of (evs.length ? evs : [e])) {
+        const w = R.toWorld(ce.clientX - r.left, ce.clientY - r.top);
+        const l = t.stroke[t.stroke.length - 1];
+        if (Math.hypot(w[0] - l[0], w[1] - l[1]) * R.view.s >= 1) t.stroke.push(w);
+      }
+      R.renderOverlay();
+      break;
+    }
+    case 'erase':
+      eraseAt(x, y, gesture.hits);
+      break;
     case 'pinch': {
       if (ptrs.size < 2) return;
       const [a, b] = [...ptrs.values()];
@@ -1064,6 +1161,13 @@ stage.addEventListener('pointermove', (e) => {
       break;
     }
     case 'pending': {
+      if (gesture.pt === 'pen' && Math.hypot(x - gesture.x, y - gesture.y) > 6) {
+        // ceruzás húzás üres helyen: ablakos kijelölés (balról jobbra: teljesen benne, jobbról balra: metsző)
+        S.window = { x0: gesture.x, y0: gesture.y, x1: x, y1: y };
+        gesture = { kind: 'window', pt: 'pen' };
+        R.renderOverlay();
+        break;
+      }
       if (Math.hypot(x - gesture.x, y - gesture.y) > 8) {
         clearTimeout(lpTimer);
         gesture = { kind: 'pan', last: gesture.last };
@@ -1118,9 +1222,16 @@ function endPointer(e, cancelled) {
   }
   if (ptrs.size > 0) return;
   gesture = null;
-  if (cancelled) { S.window = null; S.gripDrag = null; fullRender(); return; }
+  if (cancelled) { S.window = null; S.gripDrag = null; if (g.kind === 'sketch' && S.tool) S.tool.stroke = null; if (g.kind === 'erase') clearEraseMarks(g.hits); fullRender(); return; }
   const [x, y] = localXY(e);
   switch (g.kind) {
+    case 'sketch': if (S.tool && S.tool.commit) S.tool.commit(); R.renderOverlay(); break;
+    case 'erase': {
+      const ents = [...g.hits];
+      clearEraseMarks(g.hits);
+      if (ents.length) { R.selected.clear(); for (const en of ents) R.selected.add(en); deleteSelected(); }
+      break;
+    }
     case 'pan': fullRender(); break;
     case 'pending': handleTap(x, y); break;
     case 'aim':
@@ -1150,6 +1261,15 @@ function endPointer(e, cancelled) {
   }
 }
 stage.addEventListener('pointerup', (e) => endPointer(e, false));
+stage.addEventListener('pointerleave', (e) => {
+  if ((e.pointerType === 'pen' || e.pointerType === 'mouse') && !ptrs.has(e.pointerId) && S.cursor && S.cursor.hover) { S.cursor = null; R.renderOverlay(); showCoords(); }
+});
+function eraseAt(x, y, hits) {
+  const [wx, wy] = R.toWorld(x, y);
+  const hit = R.pick(wx, wy, 10 / R.view.s);
+  if (hit && !hits.has(hit)) { hits.add(hit); R.selected.add(hit); R.renderOverlay(); }
+}
+function clearEraseMarks(hits) { for (const h of hits) R.selected.delete(h); }
 stage.addEventListener('pointercancel', (e) => endPointer(e, true));
 
 stage.addEventListener('wheel', (e) => {
@@ -1507,6 +1627,8 @@ function showSettings() {
     <p class="muted" style="margin:0 0 6px">0 = a pont pontosan az ujj alá kerül (ajánlott); nagyobb érték esetén ennyivel fölé.</p>
     <label class="layer"><input type="checkbox" id="sLoupe" ${S.settings.loupe !== false ? 'checked' : ''}> <span class="nm">Nagyító rajzoláskor (az ujj alatti rész kinagyítva)</span></label>
     <p class="muted">Rajzoláskor a célkereszt ennyivel az ujjad fölött jelenik meg, hogy lásd, hová teszed a pontot. 0 = közvetlenül az ujj alatt.</p>
+    <div class="row"><label>Ceruza</label><select id="sPen">${[['auto', 'Automatikus (ha ceruzát érzékel)'], ['on', 'Mindig ceruzás mód'], ['off', 'Ki (az ujj is rajzol)']].map(([v, l]) => `<option value="${v}" ${(S.settings.penMode || 'auto') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+    <p class="muted" style="margin:0 0 6px">Ceruzás módban (Apple Pencil, Samsung S Pen stb.) a ceruza rajzol és jelöl ki, az ujj csak mozgat és nagyít, így a kijelzőre tett tenyér nem rajzol. Ceruzával lebegtetve látszik a célkereszt; ceruzával húzva üres helyen ablakos kijelölés; S Pen oldalgomb + húzás: mozgatás; radír vég: törlés.</p>
     <div class="row"><label>Szövegmagasság</label><input id="sTh" type="number" step="any" min="0" value="${S.settings.textHeight || 0}"></div>
     <p class="muted">0 = automatikus (a nagyításhoz igazodik).</p>
     <hr style="border-color:var(--line)">
@@ -1525,6 +1647,7 @@ function showSettings() {
       S.cursorOffset = Math.max(0, Math.min(200, parseInt(body.querySelector('#sOff').value, 10) || 0));
       S.settings.cursorOffset = S.cursorOffset;
       S.settings.loupe = body.querySelector('#sLoupe').checked;
+      S.settings.penMode = body.querySelector('#sPen').value;
       S.settings.textHeight = parseFloat(body.querySelector('#sTh').value) || 0;
       saveSettings();
       closeSheet();
@@ -1539,6 +1662,7 @@ function showHelp() {
     <p><b>Kijelölés:</b> koppints egy elemre. Hosszan nyomva, majd húzva ablakos kijelölés: balról jobbra = csak a teljesen benne lévők, jobbról balra = amit érint. A <b>Több</b> gombbal több elemet gyűjthetsz.</p>
     <p><b>Szerkesztés:</b> kijelölés után Mozgat, Másol, Forgat, Töröl, Tulajdonságok (réteg, szín, szöveg, blokk attribútumok). Egy kijelölt vonal/vonallánc csúcsai (kék négyzetek) húzással áthelyezhetők.</p>
     <p><b>Rajzolás és mérés:</b> az eszköz kiválasztása után húzd az ujjad – a célkereszt az ujjad fölött jelenik meg; elengedéskor kerül le a pont. A <b>Raszter</b> a végpontokra, középpontokra, csúcsokra illeszt. Pontot gépelve is megadhatsz: <code>x,y</code>, <code>@dx,dy</code> (relatív), <code>@táv&lt;szög</code> (polár), vagy csak egy számot (távolság a célkereszt irányában).</p>
+    <p><b>Ceruza (iPad Apple Pencil, Android S Pen / aktív toll):</b> a ceruza rajzol, kijelöl és fogópontot húz; az ujj ilyenkor csak mozgat és nagyít, így a kijelzőn nyugvó tenyér nem rajzol. Ceruzával a pont pontosan a hegy alá kerül (nincs eltolás, nincs nagyító). Lebegtetéskor (ahol a toll támogatja) látszik a célkereszt és az illesztés. Üres helyen ceruzával húzva ablakos kijelölés. A <b>Szabadkéz</b> eszközzel kézzel rajzolt vonal készül (egyszerűsített vonalláncként). S Pen oldalgomb + húzás: mozgatás; radír vég (ha van): amin áthúzod, törlődik. Beállítások → Ceruza: automatikus / mindig / ki.</p>
     <p><b>Rétegek:</b> ki/bekapcsolás, „Csak ez” (izolálás), szín, aktuális réteg, új réteg.</p>
     <p><b>Mentés:</b> DXF-be veszteségmentesen (az eredeti fájl minden adata megmarad), vagy DWG-be (2000–2018 formátum).</p>
     <p class="muted">Megjelenítés: modelltér. A papírtér-elrendezések, 3D testek és képek tartalma nem jelenik meg, de mentéskor megmaradnak.</p>`);
@@ -1995,6 +2119,7 @@ function getText(url, timeoutMs = 30000) {
       setTimeout(() => { if (httpWaiters.delete(id)) reject(new Error('Időtúllépés')); }, timeoutMs);
     });
   }
+  if (/\/\/portal\.corrigo\.hu\//.test(url)) return Promise.reject(new Error('a webes (iPhone) változatban nem érhető el – a „CORRIGO hálózat és ionoszféra” gombbal megnézheted'));
   if (/^ntrip:|\/\/(monitor|www)\.gnssnet\.hu\//.test(url)) return Promise.reject(new Error('a webes (iPhone) változatban nem érhető el, mert a GNSSnet szervere nem engedi a közvetlen lekérést – használd a „GNSSnet Monitor” gombot'));
   return fetch(url, { cache: 'no-store' }).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); });
 }
@@ -2070,10 +2195,20 @@ async function loadGnssStations(force) {
 }
 
 function drawGnssStations(ctx) {
-  if (!S.showGnss || !S.gnssCache || !drawingIsEov()) return;
+  if (!S.showGnss || !drawingIsEov()) return;
   ctx.save();
   ctx.font = '600 12px Roboto, sans-serif';
-  for (const st of S.gnssCache.stations) {
+  // CORRIGO: kék négyzet
+  for (const st of (S.corrigoCache ? S.corrigoCache.stations : [])) {
+    const [x, y] = geo.fromWgs(st.lon, st.lat);
+    const [sx, sy] = R.toScreen(x, y);
+    if (sx < -50 || sy < -50 || sx > R.W + 50 || sy > R.H + 50) continue;
+    ctx.fillStyle = '#2f80ed'; ctx.fillRect(sx - 7, sy - 7, 14, 14); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.strokeRect(sx - 7, sy - 7, 14, 14);
+    ctx.fillStyle = '#cfe2ff'; ctx.strokeStyle = 'rgba(0,0,0,.7)'; ctx.lineWidth = 3;
+    ctx.strokeText(st.code, sx + 11, sy + 4); ctx.fillText(st.code, sx + 11, sy + 4);
+  }
+  // GNSSnet.hu: narancs háromszög
+  for (const st of (S.gnssCache ? S.gnssCache.stations : [])) {
     const [x, y] = geo.fromWgs(st.lon, st.lat);
     const [sx, sy] = R.toScreen(x, y);
     if (sx < -50 || sy < -50 || sx > R.W + 50 || sy > R.H + 50) continue;
@@ -2085,31 +2220,55 @@ function drawGnssStations(ctx) {
   ctx.restore();
 }
 
+const GN_TITLE = 'GNSS korrekció – GNSSnet.hu és CORRIGO';
+/** CORRIGO állomáslista (gyorsítótárazva 12 órára – ritkán változik). */
+async function loadCorrigoStations(force) {
+  const c = S.corrigoCache;
+  if (!force && c && Date.now() - c.time < 12 * 3600e3) return c;
+  const st = corrigoStations(JSON.parse(await getText(CORRIGO.stationsApi, 25000)));
+  if (!st.length) throw new Error('üres állomáslista');
+  S.corrigoCache = { time: Date.now(), stations: st };
+  return S.corrigoCache;
+}
 async function showGnss(force) {
   const pl = placeWgs();
   const phones = GNSSNET.phones.map(([n, t, h]) => `<div>${esc(n)}</div><div><a href="tel:${t.replace(/\s/g, '')}">${esc(t)}</a>${h ? `<br><small class="muted">${esc(h)}</small>` : ''}</div>`).join('');
   const casters = GNSSNET.casters.map(c => `<div>${esc(c.label)}</div><div>${esc(c.host)} : ${c.port}<br><small class="muted">IP: ${esc(c.ip)}</small></div>`).join('');
-  openSheet('GNSSnet.hu', `
+  openSheet(GN_TITLE, `
     <div class="btnrow" style="margin-top:0">
       <button class="primary" id="gnMonitor" data-icon="globe">GNSSnet Monitor (élő állapot)</button>
       <button id="gnShow">${S.showGnss ? 'Állomások elrejtése' : 'Állomások a rajzon'}</button>
     </div>
     <p class="muted" style="margin:12px 0 4px">Ionoszféra – GNSSnet.hu Monitor</p>
     <div id="gnIonoMon"><p class="muted">Betöltés…</p></div>
+    <p class="muted" style="margin:12px 0 4px">Ionoszféra – CORRIGO I95 index</p>
+    <div id="crI95"><p class="muted">Betöltés…</p></div>
     <p class="muted" style="margin:12px 0 4px">Geomágneses aktivitás (Kp-index, NOAA)</p>
     <div id="gnIono"><p class="muted">Betöltés…</p></div>
     <p class="muted" style="margin:12px 0 4px">Legközelebbi referenciaállomások${pl ? '' : ' (nyiss meg georeferált rajzot vagy kapcsold be a GPS-t)'}</p>
     <div id="gnNear"><p class="muted">Forrástáblázat letöltése…</p></div>
+    <p class="muted" style="margin:12px 0 4px">Legközelebbi CORRIGO állomások</p>
+    <div id="crNear"><p class="muted">Betöltés…</p></div>
     <p class="muted" style="margin:12px 0 4px">Tervezett karbantartások</p>
     <div id="gnMaint"><p class="muted">Betöltés…</p></div>
+    <p class="muted" style="margin:12px 0 4px">CORRIGO hírek</p>
+    <div id="crNews"><p class="muted">Betöltés…</p></div>
     <p class="muted" style="margin:12px 0 4px">NTRIP beállítások</p>
     <div class="kv">${casters}${GNSSNET.exampleMounts.map(([m, d]) => `<div>${esc(m)}</div><div>${esc(d)}</div>`).join('')}</div>
     <div id="gnMounts"></div>
-    <p class="muted">Javasolt mindkét szervert beállítani a műszerben. Felhasználónév és jelszó a GNSSnet.hu előfizetéshez tartozik.</p>
+    <p class="muted">GNSSnet.hu: javasolt mindkét szervert beállítani a műszerben. Felhasználónév és jelszó a GNSSnet.hu előfizetéshez tartozik.</p>
+    <p class="muted" style="margin:8px 0 4px">CORRIGO csatlakozási típusok (VRS, ${esc(CORRIGO.crs)})</p>
+    <div class="kv">${CORRIGO.formats.map(([m, d]) => `<div>${esc(m)}</div><div>${esc(d)}</div>`).join('')}</div>
+    <p class="muted">A CORRIGO caster címét és a belépési adatokat az előfizetéskor kapod meg (CORRIGO portál).</p>
     <p class="muted" style="margin:12px 0 4px">Ügyfélszolgálat</p>
-    <div class="kv">${phones}</div>
-    <div class="btnrow"><button class="small" id="gnSite">gnssnet.hu</button><button class="small" id="gnHelp">NTRIP beállítási útmutatók</button><button class="small" id="gnReload">Frissítés</button></div>
-    <p class="muted">Forrás: GNSSnet.hu – Lechner Tudásközpont, Kozmikus Geodéziai Obszervatórium.</p>`, (body) => {
+    <div class="kv">${phones}<div>CORRIGO</div><div><a href="tel:${CORRIGO.phone.replace(/\s/g, '')}">${esc(CORRIGO.phone)}</a><br><small class="muted">${esc(CORRIGO.email)} · ${esc(CORRIGO.address)}</small></div></div>
+    <div class="btnrow"><button class="small" id="crSite">corrigo.hu</button><button class="small" id="crNet">CORRIGO hálózat és ionoszféra</button><button class="small" id="crPortal">CORRIGO portál</button></div>
+    <div class="btnrow" style="margin-top:4px"><button class="small" id="gnSite">gnssnet.hu</button><button class="small" id="gnHelp">NTRIP beállítási útmutatók</button><button class="small" id="gnReload">Frissítés</button></div>
+    <p class="muted">Forrás: GNSSnet.hu – Lechner Tudásközpont, Kozmikus Geodéziai Obszervatórium; CORRIGO – Infobex Kft. (corrigo.hu).</p>`, (body) => {
+    body.querySelector('#crSite').onclick = () => openUrl(CORRIGO.siteUrl);
+    body.querySelector('#crNet').onclick = () => openUrl(CORRIGO.networkUrl);
+    body.querySelector('#crPortal').onclick = () => openUrl(CORRIGO.portalUrl);
+    body.addEventListener('click', (e) => { const a = e.target.closest('[data-url]'); if (a) { e.preventDefault(); openUrl(a.dataset.url); } });
     body.querySelector('#gnMonitor').onclick = () => openUrl(GNSSNET.monitorUrl);
     body.querySelector('#gnSite').onclick = () => openUrl(GNSSNET.siteUrl);
     body.querySelector('#gnHelp').onclick = () => openUrl(GNSSNET.ntripHelpUrl);
@@ -2117,33 +2276,65 @@ async function showGnss(force) {
     body.querySelector('#gnShow').onclick = async () => {
       S.showGnss = !S.showGnss;
       body.querySelector('#gnShow').textContent = S.showGnss ? 'Állomások elrejtése' : 'Állomások a rajzon';
-      if (S.showGnss && !S.gnssCache) { try { await loadGnssStations(false); } catch (_) {} }
+      if (S.showGnss) {
+        await Promise.all([S.gnssCache ? null : loadGnssStations(false).catch(() => null), S.corrigoCache ? null : loadCorrigoStations(false).catch(() => null)]);
+      }
       R.renderOverlay();
     };
   });
   const near = $('#gnNear'), maint = $('#gnMaint');
   // ionoszféra a GNSSnet.hu Monitorból
   getText(monitorIonoUrl(6), 25000).then((t) => {
-    if (S.sheetName !== 'GNSSnet.hu') return;
+    if (S.sheetName !== GN_TITLE) return;
     $('#gnIonoMon').innerHTML = monitorIonoHtml(trpcData(t));
   }).catch((e) => {
-    if (S.sheetName !== 'GNSSnet.hu') return;
+    if (S.sheetName !== GN_TITLE) return;
     $('#gnIonoMon').innerHTML = `<p class="muted">A Monitor ionoszféra-adata nem érhető el (${esc(e.message || e)}). Nyisd meg a GNSSnet Monitort.</p>`;
   });
   // ionoszféra (NOAA Kp)
   const fetchJson = (u) => fetch(u, { cache: 'no-store' }).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); });
   Promise.all([fetchJson(KP_URL), fetchJson(SCALES_URL).catch(() => null)]).then(([kp, sc]) => {
-    if (S.sheetName !== 'GNSSnet.hu') return;
+    if (S.sheetName !== GN_TITLE) return;
     const el = $('#gnIono'); el.innerHTML = ionoHtml(kp, sc);
     const ch = el.querySelector('.kp-chart .now'); if (ch) ch.scrollIntoView({ inline: 'center', block: 'nearest' });
   }).catch((e) => {
-    if (S.sheetName !== 'GNSSnet.hu') return;
+    if (S.sheetName !== GN_TITLE) return;
     $('#gnIono').innerHTML = `<p class="muted">Az ionoszféra-adat nem érhető el (${esc(e.message || e)}).</p>`;
+  });
+  // CORRIGO I95 ionoszféra-index
+  getText(CORRIGO.i95Api, 25000).then((t) => {
+    if (S.sheetName !== GN_TITLE) return;
+    $('#crI95').innerHTML = i95Html(JSON.parse(t));
+    const ch = $('#crI95 .kp-chart'); if (ch) ch.scrollLeft = ch.scrollWidth;
+  }).catch((e) => {
+    if (S.sheetName !== GN_TITLE) return;
+    $('#crI95').innerHTML = `<p class="muted">Az I95 index nem érhető el (${esc(e.message || e)}).</p>`;
+  });
+  // CORRIGO állomások
+  loadCorrigoStations(!!force).then((c) => {
+    if (S.sheetName !== GN_TITLE) return;
+    const el = $('#crNear');
+    if (!pl) { el.innerHTML = `<p class="muted">${c.stations.length} állomás.</p>`; return; }
+    const list = c.stations.map(st => ({ st, d: distKm(pl.lat, pl.lon, st.lat, st.lon), b: bearing(pl.lat, pl.lon, st.lat, st.lon) })).sort((a, b) => a.d - b.d).slice(0, 4);
+    el.innerHTML = `<div class="kv gn-near">${list.map(({ st, d, b }) => `<div><b>${esc(st.code)}</b><br><small class="muted">${esc(st.town)}</small></div><div>${d.toLocaleString('hu-HU', { maximumFractionDigits: 1 })} km · ${Math.round(b)}° · <a href="#" data-url="${esc(CORRIGO.stationUrl(st.code))}">adatlap</a><br><small class="muted">${esc(st.receiver)}${st.since ? ' · üzemel: ' + esc(st.since.slice(0, 4)) : ''}</small></div>`).join('')}</div>
+      <div class="muted" style="font-size:12px">${c.stations.length} CORRIGO állomás · élő állapotot a CORRIGO hálózat oldala mutat.</div>`;
+  }).catch((e) => {
+    if (S.sheetName !== GN_TITLE) return;
+    $('#crNear').innerHTML = `<p class="muted">A CORRIGO állomáslista nem érhető el (${esc(e.message || e)}).</p>`;
+  });
+  // CORRIGO hírek
+  getText(CORRIGO.articlesApi, 25000).then((t) => {
+    if (S.sheetName !== GN_TITLE) return;
+    const news = corrigoNews(JSON.parse(t), 4);
+    $('#crNews').innerHTML = news.length ? `<div class="kv">${news.map(a => `<div>${esc(a.date)}</div><div><a href="#" data-url="${esc(CORRIGO.articleUrl(a.id))}">${esc(a.title)}</a>${a.summary ? `<br><small class="muted">${esc(a.summary)}</small>` : ''}</div>`).join('')}</div>` : '<p class="muted">Nincs hír.</p>';
+  }).catch((e) => {
+    if (S.sheetName !== GN_TITLE) return;
+    $('#crNews').innerHTML = `<p class="muted">Nem tölthető le (${esc(e.message || e)}).</p>`;
   });
   let stations = [];
   // állomások
   loadGnssStations(!!force).then((g) => {
-    if (S.sheetName !== 'GNSSnet.hu') return;
+    if (S.sheetName !== GN_TITLE) return;
     stations = g.stations;
     if (!pl) { near.innerHTML = `<p class="muted">${g.stations.length} állomás (${esc(g.source)}).</p>`; }
     else {
@@ -2160,7 +2351,7 @@ async function showGnss(force) {
       <div class="kv">${nets.slice(0, 30).map(s => `<div>${esc(s.mount)}</div><div>${esc(s.format)} ${esc(s.nav)}</div>`).join('')}</div>`;
     markMaint();
   }).catch((e) => {
-    if (S.sheetName !== 'GNSSnet.hu') return;
+    if (S.sheetName !== GN_TITLE) return;
     near.innerHTML = `<p class="muted">A forrástáblázat nem érhető el (${esc(e.message || e)}). Az állomások állapotát a GNSSnet Monitorban nézheted meg.</p>`;
   });
   // karbantartások
@@ -2174,7 +2365,7 @@ async function showGnss(force) {
     }
   }
   getText(GNSSNET.maintenanceUrl).then((html) => {
-    if (S.sheetName !== 'GNSSnet.hu') return;
+    if (S.sheetName !== GN_TITLE) return;
     maintList = parseMaintenance(html);
     const today = new Date(); today.setHours(0, 0, 0, 0);
     const shown = maintList.filter(m => new Date(m.from.replace(' ', 'T')) >= new Date(today.getTime() - 2 * 86400e3));
@@ -2182,7 +2373,7 @@ async function showGnss(force) {
       : '<p class="muted">Nincs közelgő tervezett karbantartás.</p>';
     markMaint();
   }).catch((e) => {
-    if (S.sheetName !== 'GNSSnet.hu') return;
+    if (S.sheetName !== GN_TITLE) return;
     maint.innerHTML = `<p class="muted">Nem tölthető le (${esc(e.message || e)}).</p>`;
   });
 }
