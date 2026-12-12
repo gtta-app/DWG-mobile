@@ -880,7 +880,8 @@ public class MainActivity extends Activity {
                     String host = u.getHost() == null ? "" : u.getHost();
                     if ("ntrip".equals(u.getScheme()) && (host.equals("ntrip1.gnssnet.hu") || host.equals("ntrip2.gnssnet.hu"))) {
                         res = ntripSourcetable(host, u.getPort() > 0 ? u.getPort() : 2101);
-                    } else if ("https".equals(u.getScheme()) && (host.equals("www.gnssnet.hu") || host.equals("api.open-meteo.com") || host.equals("nominatim.openstreetmap.org") || host.equals("monitor.gnssnet.hu"))) {
+                    } else if ("https".equals(u.getScheme()) && (host.equals("www.gnssnet.hu") || host.equals("api.open-meteo.com") || host.equals("nominatim.openstreetmap.org") || host.equals("monitor.gnssnet.hu")
+                            || host.equals("www.corrigo.hu") || host.equals("portal.corrigo.hu"))) {
                         res = httpsText(url);
                     } else {
                         throw new IOException("Nem engedélyezett cím");

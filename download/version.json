@@ -1,6 +1,6 @@
 {
-  "version": "1.7.0",
-  "versionCode": 15,
+  "version": "1.8.0",
+  "versionCode": 16,
   "apk": "https://github.com/gtta-app/dwg-mobile/raw/main/download/dwg-mobile.apk",
-  "notes": "Új: GPS pontátlagolás (Menü → GPS pontátlagolás): 30/60/120 mp-es mérés, gyenge mérések elvetése, súlyozott átlag szórással; pont a rajzba / a parancsba / vágólapra, AFL kitöltéshez is\nÚj: natív GPS Androidon – közvetlenül a GPS-chipről, műholdszámmal, jelerősséggel, kétfrekvenciás (L5) jelzéssel\nAFL, navigáció, új aláíró kulcs (1.6)"
+  "notes": "Új: ceruzás rajzolás – iPad Apple Pencil, Android S Pen / aktív toll: a ceruza rajzol, az ujj mozgat (tenyérkizárás), lebegtetéskor célkereszt, Szabadkéz eszköz, radír, oldalgomb\nÚj: CORRIGO adatok a GNSS panelen – I95 ionoszféra-index, legközelebbi állomások, hírek, állomások a rajzon\nGPS pontátlagolás és natív GPS (1.7)"
 }
