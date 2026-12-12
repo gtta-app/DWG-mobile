@@ -59,6 +59,103 @@ public class MainActivity extends Activity {
     private String geoOrigin = null;
     private android.webkit.GeolocationPermissions.Callback geoCallback = null;
 
+    // ---- natív GPS (közvetlenül a GPS-chipről, műholdadatokkal) ----
+    private static final int REQ_GPS = 78;
+    private android.location.LocationManager lm = null;
+    private android.location.LocationListener gpsListener = null;
+    private android.location.GnssStatus.Callback gnssCb = null;
+    private boolean gpsWanted = false;
+    private int satUsed = 0, satVisible = 0, satDual = 0;
+    private double cn0Used = 0;
+    private String satByCons = "";
+
+    private boolean hasFineLocation() {
+        return checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void startNativeGps() {
+        gpsWanted = true;
+        if (lm == null) lm = (android.location.LocationManager) getSystemService(LOCATION_SERVICE);
+        if (lm == null) { js("window.__native.onGpsError&&window.__native.onGpsError('na')"); return; }
+        if (gpsListener != null) return; // már fut
+        if (!lm.isProviderEnabled(android.location.LocationManager.GPS_PROVIDER))
+            js("window.__native.onGpsError&&window.__native.onGpsError('off')");
+        gpsListener = new android.location.LocationListener() {
+            @Override public void onLocationChanged(android.location.Location l) { sendFix(l); }
+            @Override public void onProviderEnabled(String p) { }
+            @Override public void onProviderDisabled(String p) { js("window.__native.onGpsError&&window.__native.onGpsError('off')"); }
+            @Override public void onStatusChanged(String p, int st, Bundle b) { }
+        };
+        gnssCb = new android.location.GnssStatus.Callback() {
+            @Override public void onSatelliteStatusChanged(android.location.GnssStatus st) {
+                int used = 0, dual = 0; double cn = 0;
+                int[] byC = new int[8];
+                int n = st.getSatelliteCount();
+                for (int i = 0; i < n; i++) {
+                    if (!st.usedInFix(i)) continue;
+                    used++; cn += st.getCn0DbHz(i);
+                    int c = st.getConstellationType(i);
+                    if (c >= 0 && c < byC.length) byC[c]++;
+                    if (android.os.Build.VERSION.SDK_INT >= 26 && st.hasCarrierFrequencyHz(i)
+                            && st.getCarrierFrequencyHz(i) < 1.3e9) dual++;
+                }
+                satUsed = used; satVisible = n; satDual = dual;
+                cn0Used = used > 0 ? cn / used : 0;
+                // 1=GPS 3=GLONASS 5=BeiDou 6=Galileo
+                satByCons = "{\"gps\":" + byC[1] + ",\"glo\":" + byC[3] + ",\"bds\":" + byC[5] + ",\"gal\":" + byC[6] + "}";
+            }
+        };
+        try {
+            lm.requestLocationUpdates(android.location.LocationManager.GPS_PROVIDER, 1000, 0, gpsListener, Looper.getMainLooper());
+            lm.registerGnssStatusCallback(gnssCb, ui);
+        } catch (SecurityException e) {
+            stopNativeGps(); gpsWanted = false;
+            js("window.__native.onGpsError&&window.__native.onGpsError('perm')");
+        } catch (Exception e) {
+            stopNativeGps(); gpsWanted = false;
+            js("window.__native.onGpsError&&window.__native.onGpsError('na')");
+        }
+    }
+
+    private void stopNativeGps() {
+        if (lm != null) {
+            if (gpsListener != null) try { lm.removeUpdates(gpsListener); } catch (Exception ignored) { }
+            if (gnssCb != null) try { lm.unregisterGnssStatusCallback(gnssCb); } catch (Exception ignored) { }
+        }
+        gpsListener = null; gnssCb = null;
+        satUsed = 0; satVisible = 0; satDual = 0; cn0Used = 0; satByCons = "";
+    }
+
+    private void sendFix(android.location.Location l) {
+        StringBuilder b = new StringBuilder("{");
+        b.append("\"lat\":").append(l.getLatitude());
+        b.append(",\"lon\":").append(l.getLongitude());
+        b.append(",\"acc\":").append(l.hasAccuracy() ? l.getAccuracy() : 0);
+        if (l.hasAltitude()) b.append(",\"alt\":").append(l.getAltitude());
+        if (android.os.Build.VERSION.SDK_INT >= 26 && l.hasVerticalAccuracy()) b.append(",\"vacc\":").append(l.getVerticalAccuracyMeters());
+        if (l.hasSpeed()) b.append(",\"speed\":").append(l.getSpeed());
+        if (l.hasBearing()) b.append(",\"bearing\":").append(l.getBearing());
+        b.append(",\"t\":").append(l.getTime());
+        b.append(",\"used\":").append(satUsed).append(",\"visible\":").append(satVisible);
+        b.append(",\"dual\":").append(satDual);
+        b.append(",\"cn0\":").append(Math.round(cn0Used * 10) / 10.0);
+        if (!satByCons.isEmpty()) b.append(",\"cons\":").append(satByCons);
+        b.append("}");
+        js("window.__native.onGps&&window.__native.onGps(" + b + ")");
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (gpsListener != null) stopNativeGps(); // akkumulátorkímélés: háttérben nem mérünk
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (gpsWanted && gpsListener == null && hasFineLocation()) startNativeGps();
+    }
+
     private boolean hasLocationPermission() {
         return checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED
                 || checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED;
@@ -67,6 +164,11 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == REQ_GPS) {
+            if (hasFineLocation()) startNativeGps();
+            else { gpsWanted = false; js("window.__native.onGpsError&&window.__native.onGpsError('perm')"); }
+            return;
+        }
         if (requestCode == REQ_LOCATION && geoCallback != null) {
             geoCallback.invoke(geoOrigin, hasLocationPermission(), false);
             geoCallback = null;
@@ -851,6 +953,22 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void gpsStart() {
+            ui.post(() -> {
+                gpsWanted = true;
+                if (hasFineLocation()) startNativeGps();
+                else requestPermissions(new String[]{
+                        android.Manifest.permission.ACCESS_FINE_LOCATION,
+                        android.Manifest.permission.ACCESS_COARSE_LOCATION}, REQ_GPS);
+            });
+        }
+
+        @JavascriptInterface
+        public void gpsStop() {
+            ui.post(() -> { gpsWanted = false; stopNativeGps(); });
+        }
+
+        @JavascriptInterface
         public void exitApp() {
             ui.post(MainActivity.this::finish);
         }
@@ -874,6 +992,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        stopNativeGps();
         if (web != null) web.destroy();
         super.onDestroy();
     }

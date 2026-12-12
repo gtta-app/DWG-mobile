@@ -113,6 +113,7 @@ export function createAflUi(ctx) {
         <div class="row"><label>EOV</label>${inp('akna.eov', a.eov, 'Y;X')}</div>
         <div class="row"><label>GPS</label>${inp('akna.gps', a.gps, 'szél.;hossz.')}</div>
         <div class="btnrow" style="margin-top:0"><button class="small" id="aflGps" data-icon="gps">Kitöltés a telefon GPS-éből</button></div>
+        <p class="muted" style="margin:2px 0 6px">Tipp: előbb mérj GPS pontátlagolással (menü) – ha 15 percen belül volt átlagolás, annak eredményét írja be.</p>
       </details>
       <details open class="afl-sec"><summary>Tájolás</summary>
         <div class="row"><label>Északra néző fal</label>
@@ -178,6 +179,17 @@ export function createAflUi(ctx) {
   }
 
   function fillGps(body) {
+    const avg = ctx.lastGpsAvg && ctx.lastGpsAvg();
+    if (avg) {
+      const [x, y] = wgsToEov(avg.lon, avg.lat);
+      data.akna.eov = `${x.toFixed(2)};${y.toFixed(2)}`;
+      data.akna.gps = `${avg.lat.toFixed(7)};${avg.lon.toFixed(7)}`;
+      body.querySelector('[data-k="akna.eov"]').value = data.akna.eov;
+      body.querySelector('[data-k="akna.gps"]').value = data.akna.gps;
+      saveDraft();
+      toast(`Átlagolt pozíció rögzítve (${avg.n} mérés, szórás ${avg.spread.toFixed(2)} m)`, 3500);
+      return;
+    }
     if (!navigator.geolocation) { toast('Ezen az eszközön nincs helymeghatározás.'); return; }
     toast('Helymeghatározás…');
     navigator.geolocation.getCurrentPosition((p) => {
