@@ -1,5 +1,5 @@
 // Automatikusan generált fájl (tools/build-pwa.mjs) – kézzel ne szerkeszd.
-const CACHE = "dwgmobile-1.8.0-e9be2baf37";
+const CACHE = "dwgmobile-1.8.1-cdbdc7a0c4";
 const FILES = ["./","css/style.css","icons/apple-touch-icon.png","icons/icon-192.png","icons/icon-512.png","icons/icon-maskable-512.png","icons/icon.svg","index.html","js/aci.js","js/afl.js","js/aflui.js","js/app.js","js/basemap.js","js/corrigo.js","js/crs.js","js/dxf.js","js/edit.js","js/geom.js","js/gnss.js","js/icons.js","js/iono.js","js/kml.js","js/model.js","js/proj.js","js/render.js","js/store.js","js/version.js","js/weather.js","js/worker.js","manifest.webmanifest","templates/afl_sablon.dxf","vendor/acad-ts.LICENSE","vendor/acad-ts.min.js","vendor/libredwg/libredwg-web.js","vendor/libredwg/libredwg-web.wasm"];
 
 self.addEventListener('install', (e) => {

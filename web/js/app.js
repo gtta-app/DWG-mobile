@@ -379,6 +379,12 @@ async function saveDwg(mode, version) {
     const name = mode === 'overwrite' ? S.file.name : baseName() + '.dwg';
     S.pendingSave = { markClean: true, rename: true, format: 'dwg', version };
     deliver(new Uint8Array(r.bytes), name, 'application/acad', mode);
+    if (r.skipped && r.skipped.length) {
+      const by = {};
+      for (const k of r.skipped) by[k.type] = (by[k.type] || 0) + 1;
+      const list = Object.entries(by).map(([t, n]) => `${n} db ${TYPE_HU[t.toUpperCase()] || t}`).join(', ');
+      modal('DWG mentés – figyelmeztetés', `<p>A DWG elkészült, de ${r.skipped.length} elemet a DWG-író nem tudott kiírni, ezek kimaradtak belőle: <b>${esc(list)}</b>.</p><p class="muted">A DXF mentés minden elemet megtart. Ha ezek az elemek fontosak, mentsd DXF-be is.</p>`, [{ label: 'OK', value: 1 }]);
+    }
   } catch (e) { busy(null); modal('Mentési hiba', `<p>${esc(e.message)}</p>`, [{ label: 'OK', value: 1 }]); }
 }
 
