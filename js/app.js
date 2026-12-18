@@ -705,6 +705,7 @@ const TOOLS = {
     onPoint(p) {
       if (this.pending && !this.pending.deleted) { movePointEnt(this.pending, p); this.moving = false; askPoint(this); return; }
       const op = beginOp([]);
+      S.dw.pointSizeHint = defaultTextHeight() * 0.6;
       const e = S.dw.makePoint(p[0], p[1]);
       R.update([e]); commitOp(op, [e]); R.render();
       this.pending = e; this.moving = false;
@@ -2326,7 +2327,7 @@ function photoLines(fix, note) {
 async function makeGeoJpeg(bytes, fix, note, stamp) {
   const ex = isJpeg(bytes) ? readExif(bytes) : { orientation: 1 };
   let jpeg = bytes, orientation = ex.orientation || 1;
-  if (stamp || !isJpeg(bytes)) { jpeg = await stampImage(new Blob([bytes]), stamp ? photoLines(fix, note) : null); orientation = 1; }
+  if (stamp || !isJpeg(bytes)) { jpeg = await stampImage(new Blob([bytes]), stamp ? photoLines(fix, note) : null, 0, 0.92, stamp && fix && Number.isFinite(fix.heading) ? fix.heading : null); orientation = 1; }
   let desc = '';
   if (fix) {
     const [E, N] = wgsToEov(fix.lon, fix.lat);
@@ -2453,10 +2454,12 @@ function showPhotoSheet(bytes, mime) {
           const newEnts = [];
           dw.ensureLayer('FOTO', 6);
           dw.currentLayer = 'FOTO';
+          dw.pointSizeHint = defaultTextHeight() * 0.6;
           const e1 = dw.makePoint(x, y);
           const th = defaultTextHeight(), label = name.replace(/\.jpg$/, '') + (note ? ' ' + note : '');
           const lay = photoLayout(dir != null ? gridAngle(geo.fromWgs, fix.lat, fix.lon, dir) : null, th, labelWidth(label, th));
           const e2 = dw.makeText(x + lay.tx, y + lay.ty, th, label, 0);
+          if (lay.right) { setLabelPos(e2, x + lay.tx, y + lay.ty, true); dw.derive(e2); }
           dw.currentLayer = prev;
           // a fotó neve az elemekhez kötve (xdata), így koppintásra megnyitható
           const meta = { lat: fix.lat, lon: fix.lon, acc: fix.acc, alt: fix.alt, t: Date.now(), src: fix.src, n: note, d: dir };
@@ -2543,13 +2546,27 @@ function setPhotoXdata(dw, e, name, meta, jpeg) {
  * a: a látószög rajzi szöge (radián) vagy null; tw: a felirat szélessége; W, H: a kép mérete.
  */
 function photoLayout(a, th, tw, W = 0, H = 0) {
-  if (a == null) return { tx: th * 0.6, ty: th * 0.3, ix: th * 0.6, iy: -th * 0.6 - H };
+  if (a == null) return { tx: th * 0.6, ty: th * 0.3, ix: th * 0.6, iy: -th * 0.6 - H, right: false };
   const hx = Math.cos(a) > 0.45 ? -1 : 1, vy = Math.sin(a) > 0 ? -1 : 1;
-  const tx = hx > 0 ? th * 0.6 : -th * 0.6 - tw;
+  // a pont bal oldalán a felirat jobbra igazított: a vége a pont előtt áll meg, bármilyen széles a CAD-betűtípus
+  const tx = hx > 0 ? th * 0.6 : -th * 0.6;
   const ty = vy < 0 ? -th * 1.6 : th * 0.6;
   const ix = hx > 0 ? th * 0.6 : -th * 0.6 - W;
   const iy = vy < 0 ? ty - th * 0.4 - H : ty + th * 1.4;
-  return { tx, ty, ix, iy };
+  return { tx, ty, ix, iy, right: hx < 0 };
+}
+/** Felirat helye és vízszintes igazítása (balra / jobbra igazított TEXT: 72 = 2, igazítási pont 11/21). */
+function setLabelPos(e, x, y, right) {
+  const r6 = (v) => String(Math.round(v * 1e6) / 1e6);
+  const raw = e.raw;
+  for (let i = raw.length - 1; i >= 0; i--) if (raw[i][0] === 72 || raw[i][0] === 11 || raw[i][0] === 21 || raw[i][0] === 31) raw.splice(i, 1);
+  const ix = raw.findIndex(q => q[0] === 10), iy = raw.findIndex(q => q[0] === 20);
+  if (ix >= 0) raw[ix] = [10, r6(x)];
+  if (iy >= 0) raw[iy] = [20, r6(y)];
+  if (right) {
+    const i1 = raw.findIndex(q => q[0] === 1);
+    raw.splice(i1 + 1, 0, [72, '2'], [11, r6(x)], [21, r6(y)], [31, '0']);
+  }
 }
 /** A felirat szélessége bőven számolva (a CAD-betűtípusok szélesebbek lehetnek). */
 const labelWidth = (str, h) => Math.max(textWidth({ str, h, wf: 1 }), str.length * h * 0.8);
@@ -2559,14 +2576,22 @@ function photoGridAngle(name) {
   return m && Number.isFinite(m.d) && Number.isFinite(m.lat) ? gridAngle(geo.fromWgs, m.lat, m.lon, m.d) : null;
 }
 
-/** Látószög-jel (V alak) a fotóponton: a fotó irányába nyílik. FOTO réteg, a fotóhoz kötve. */
+/** Kis északjel (SVG): a kép „előre” iránya felfelé, az É nyíl az északi irányba mutat. */
+function northSvg(dir) {
+  return `<svg width="22" height="22" viewBox="-11 -11 22 22" style="vertical-align:middle"><circle r="10" fill="none" stroke="currentColor" stroke-opacity=".5"/><g transform="rotate(${(-dir).toFixed(1)})"><path d="M0,-9 L3.5,1 L0,-1 L-3.5,1 Z" fill="#ff5a4f"/><path d="M0,9 L3.5,1 L0,-1 L-3.5,1 Z" fill="currentColor" fill-opacity=".6"/></g></svg>`;
+}
+
+/** Iránynyíl a fotóponton: a fotó irányába mutat. FOTO réteg, a fotóhoz kötve. */
 function photoCone(dw, x, y, fix, dir, name, meta) {
   if (!Number.isFinite(dir) || !fix || !Number.isFinite(fix.lat)) return null;
   const a = gridAngle(geo.fromWgs, fix.lat, fix.lon, dir);
-  const L = defaultTextHeight() * 3, w = 0.45; // ~±26° látószög
+  // nyíl a fotó irányába: szár a ponttól + háromszög fej (egy vonalláncként: P → csúcs → bal → jobb → csúcs)
+  const th = defaultTextHeight(), L = th * 4, hl = th * 1.2, hw = th * 0.5;
+  const ux = Math.cos(a), uy = Math.sin(a);
+  const tx = x + L * ux, ty = y + L * uy, bx = tx - hl * ux, by = ty - hl * uy;
   const prev = dw.currentLayer;
   dw.ensureLayer('FOTO', 6); dw.currentLayer = 'FOTO';
-  const e = dw.makePolyline([x + L * Math.cos(a + w), y + L * Math.sin(a + w), x, y, x + L * Math.cos(a - w), y + L * Math.sin(a - w)], false);
+  const e = dw.makePolyline([x, y, tx, ty, bx - hw * uy, by + hw * ux, bx + hw * uy, by - hw * ux, tx, ty], false);
   dw.currentLayer = prev;
   if (!dw.isR12) setPhotoXdata(dw, e, name, meta, null);
   return e;
@@ -2596,9 +2621,7 @@ async function updatePhotoDir(name, dir) {
     if (!e.geo || e.geo.type !== 'TEXT' || e.deleted) continue;
     const h = parseFloat(getStr(e.raw, 40, '1')) || defaultTextHeight();
     const lay = photoLayout(a, h, labelWidth(getStr(e.raw, 1, ''), h));
-    const ix = e.raw.findIndex(q => q[0] === 10), iy = e.raw.findIndex(q => q[0] === 20);
-    if (ix >= 0) e.raw[ix] = [10, String(Math.round((px + lay.tx) * 1e6) / 1e6)];
-    if (iy >= 0) e.raw[iy] = [20, String(Math.round((py + lay.ty) * 1e6) / 1e6)];
+    setLabelPos(e, px + lay.tx, py + lay.ty, lay.right);
   }
   refreshEnts([...ents, ...fresh]); commitOp(op, fresh); fullRender();
   try { const rec = await getPhoto(name); if (rec) { rec.dir = dir; await putPhoto(rec); } } catch (_) {}
@@ -2708,7 +2731,7 @@ async function openDrawingPhoto(name) {
       ${eov ? `<div>EOV</div><div>Y ${eov[0].toFixed(2)} · X ${eov[1].toFixed(2)}</div>` : ''}
       ${hasLoc ? `<div>WGS84</div><div><a href="#" id="dpMapLink">${rec.lat.toFixed(7)}, ${rec.lon.toFixed(7)}</a></div>` : ''}
       ${Number.isFinite(rec.acc) ? `<div>Pontosság</div><div>±${rec.acc < 10 ? rec.acc.toFixed(1) : Math.round(rec.acc)} m (${esc(rec.src || 'GPS')})</div>` : ''}
-      <div>Irány</div><div>${dir != null ? esc(fmtDir(dir)) : '<span class="muted">nincs megadva</span>'}</div>
+      <div>Irány</div><div>${dir != null ? `${northSvg(dir)} ${esc(fmtDir(dir))}` : '<span class="muted">nincs megadva</span>'}</div>
       ${rec.note ? `<div>Megjegyzés</div><div>${esc(rec.note)}</div>` : ''}
       <div>Fájl</div><div>${esc(name)}${dims ? `<br><span class="muted">${esc(dims)}</span>` : ''}</div>
     </div>
