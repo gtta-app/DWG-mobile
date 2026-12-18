@@ -19,6 +19,8 @@ import { listRecent, putRecent, getRecentBytes, delRecent, clearRecentAll, putPh
 import { weatherUrl, weatherHtml } from './weather.js';
 import { KP_URL, SCALES_URL, ionoHtml } from './iono.js';
 import { GNSSNET, parseSourcetable, stationsFrom, parseMaintenance, distKm, bearing, trpcData, monitorStationsUrl, monitorIonoUrl, monitorIonoHtml, monitorStations } from './gnss.js';
+import { startCompass, compassPermission, needsCompassPermission, fmtDir, gridAngle, bearing as photoBearing } from './compass.js';
+import { addImages } from './dwgimages.js';
 import { isJpeg, readExif, buildExif, replaceExif, photoName, stampImage, compactJpeg, jpegSize } from './photo.js';
 import { CORRIGO, corrigoStations, corrigoNews, i95Html } from './corrigo.js';
 import { APP_VERSION, APP_VERSION_CODE, UPDATE_REPO, UPDATE_BRANCH } from './version.js';
@@ -412,10 +414,66 @@ async function saveAs() {
   const r = await modal('Mentés másként', `
     <button class="choice" data-choice="dxf">DXF fájlként<small>Veszteségmentes: a rajz minden adata megmarad. Ajánlott.</small></button>
     <button class="choice" data-choice="dwg">DWG fájlként<small>Átalakítás DXF-ből – összetett objektumok egyszerűsödhetnek.</small></button>
+    ${photoNamesInDrawing().length ? `<button class="choice" data-choice="dwgfoto">DWG + fotók (ZIP) – számítógépre<small>${photoNamesInDrawing().length} fotó képként a rajzban, a fotópontok mellett; a képfájlok a rajz mellett. Kicsomagolás után az AutoCAD/BricsCAD a helyükön mutatja.</small></button>` : ''}
     <div class="row"><label>DWG verzió</label><select id="dwgVer">${opts}</select></div>`,
   [{ label: 'Mégse', value: null }]);
   if (r === 'dxf') return saveDxf('saveas');
   if (r === 'dwg') return saveDwg('saveas', (document.getElementById('dwgVer') || {}).value || dv);
+  if (r === 'dwgfoto') return savePhotoPackage('dwg', (document.getElementById('dwgVer') || {}).value || dv);
+}
+
+/** A rajzban lévő fotópontok fotóinak neve (egyedi). */
+function photoNamesInDrawing() {
+  if (!S.dw) return [];
+  const set = new Set();
+  for (const e of S.dw.entities) if (!e.deleted && e.geo && e.geo.type === 'POINT') { const n = photoRefOf(e); if (n) set.add(n); }
+  return [...set];
+}
+
+/**
+ * DWG (vagy DXF) + fotók egy ZIP-ben, számítógépre: a fotók IMAGE elemként a fotópontok mellett,
+ * a képfájlok a rajz mellett (az AutoCAD a rajz mappájában keresi őket – mint az eTransmit csomag).
+ */
+async function savePhotoPackage(format, version) {
+  busy('Fotók összegyűjtése…'); await nextFrame();
+  try {
+    const th = defaultTextHeight();
+    const items = [], files = [], missing = [];
+    for (const name of photoNamesInDrawing()) {
+      const pt = S.dw.entities.find(e => !e.deleted && e.geo && e.geo.type === 'POINT' && photoRefOf(e) === name);
+      let jpeg = null;
+      try { const rec = await getPhoto(name); if (rec && rec.img) jpeg = new Uint8Array(await rec.img.arrayBuffer()); } catch (_) {}
+      if (!jpeg) { const emb = embeddedPhoto(name); if (emb && emb.jpeg) jpeg = emb.jpeg; }
+      if (!jpeg) { missing.push(name); continue; }
+      // a CAD programok nem forgatnak EXIF szerint: álló helyzetű képet újrakódolunk
+      if ((readExif(jpeg).orientation || 1) > 1) jpeg = await stampImage(new Blob([jpeg]), null, 1600, 0.85);
+      const sz = jpegSize(jpeg); if (!sz) { missing.push(name); continue; }
+      const px = parseFloat(getStr(pt.raw, 10, '0')), py = parseFloat(getStr(pt.raw, 20, '0'));
+      const W = th * 8, H = W * sz[1] / sz[0];
+      items.push({ file: name, x: px + th * 0.6, y: py - th * 0.6 - H, wPx: sz[0], hPx: sz[1], width: W, layer: 'FOTO_KEP' });
+      files.push({ name, data: jpeg });
+    }
+    if (!items.length) { busy(null); return modal('DWG + fotók', '<p>A rajz fotóinak képe nincs meg ezen az eszközön, és a rajzba sincs beágyazva.</p>', [{ label: 'OK', value: 1 }]); }
+    // a képek csak a csomagba kerülő másolatba kerülnek, a megnyitott rajz nem változik
+    S.dw.prepareSave();
+    const tmp = new Drawing(parseDxf(writeDxf(S.dw.doc)), {});
+    addImages(tmp, items);
+    tmp.prepareSave();
+    let data = encodeText(writeDxf(tmp.doc), S.file.encoding || 'utf-8'), ext = '.dxf';
+    if (format === 'dwg') {
+      busy('DWG készítése…');
+      const r = await work({ cmd: 'dxf2dwg', bytes: data, version }, [data.buffer]);
+      if (!r.ok) throw new Error('DWG írási hiba: ' + r.error);
+      data = new Uint8Array(r.bytes); ext = '.dwg';
+    }
+    const base = baseName();
+    const readme = `${base}${ext} – DWG Mobile fotócsomag\r\n\r\nCsomagold ki egy mappába (a rajz és a képek egy helyen maradjanak), majd nyisd meg a ${base}${ext} fájlt.\r\nA fotók a FOTO_KEP rétegen, a fotópontok mellett látszanak (AutoCAD: a képeket a rajz mappájában keresi).\r\nA fotópontra Ctrl+kattintva a Google Térkép a fotó helyén nyílik meg.\r\n\r\nFotók: ${files.length} db${missing.length ? `; kép nélkül: ${missing.join(', ')}` : ''}\r\n`;
+    const zip = zipStore([{ name: base + ext, data }, ...files, { name: 'OLVASS_EL.txt', data: new TextEncoder().encode(readme) }]);
+    busy(null);
+    S.pendingSave = null;
+    deliver(zip, base + '_fotokkal.zip', 'application/zip', 'export');
+    if (missing.length) toast(`${missing.length} fotó képe nem található – ezek kimaradtak`, 3000);
+  } catch (e) { busy(null); modal('Mentési hiba', `<p>${esc(e.message || e)}</p>`, [{ label: 'OK', value: 1 }]); }
 }
 
 // ---------------- visszavonás ----------------
@@ -634,14 +692,33 @@ const TOOLS = {
       R.update([e]); commitOp(op, [e]); R.render();
     },
   }),
+  // pont: koppintásra az ujj alá kerül, utána kérdés: jó helyen van-e (Igen / Áthelyezem / Törlés)
   point: () => ({
-    pts: [], prompt() { return 'Pont helye:'; },
+    pts: [], pending: null, moving: false, finishOnSwitch: true,
+    prompt() {
+      if (this.pending) return this.moving ? 'Koppints a pont új helyére' : 'Jó helyen van a pont? (máshová koppintva áthelyezed)';
+      return 'Koppints a pont helyére · pontos célzás: nyomd hosszan és húzd';
+    },
     onPoint(p) {
+      if (this.pending && !this.pending.deleted) { movePointEnt(this.pending, p); this.moving = false; askPoint(this); return; }
       const op = beginOp([]);
       const e = S.dw.makePoint(p[0], p[1]);
       R.update([e]); commitOp(op, [e]); R.render();
+      this.pending = e; this.moving = false;
+      askPoint(this);
     },
-    preview() {},
+    finish() { closePtAsk(this); },
+    preview(ctx) {
+      const e = this.pending; if (!e || e.deleted) return;
+      const [sx, sy] = R.toScreen(parseFloat(getStr(e.raw, 10, '0')), parseFloat(getStr(e.raw, 20, '0')));
+      ctx.save();
+      ctx.strokeStyle = '#ffd36a'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(sx, sy, 16, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(sx - 26, sy); ctx.lineTo(sx - 6, sy); ctx.moveTo(sx + 6, sy); ctx.lineTo(sx + 26, sy);
+      ctx.moveTo(sx, sy - 26); ctx.lineTo(sx, sy - 6); ctx.moveTo(sx, sy + 6); ctx.lineTo(sx, sy + 26); ctx.stroke();
+      ctx.fillStyle = '#ffd36a'; ctx.beginPath(); ctx.arc(sx, sy, 3, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    },
   }),
   measure: () => ({
     pts: [], prompt() { return this.pts.length ? 'Mérés végpontja:' : 'Mérés kezdőpontja:'; },
@@ -821,6 +898,41 @@ function setTool(name) {
   updateSelection();
   R.renderOverlay();
 }
+
+function movePointEnt(e, p) {
+  const op = beginOp([e], { label: 'pont áthelyezése' });
+  const r6 = (v) => String(Math.round(v * 1e6) / 1e6);
+  const ix = e.raw.findIndex(q => q[0] === 10), iy = e.raw.findIndex(q => q[0] === 20);
+  if (ix >= 0) e.raw[ix] = [10, r6(p[0])];
+  if (iy >= 0) e.raw[iy] = [20, r6(p[1])];
+  R.update([e]); commitOp(op); R.render();
+}
+function askPoint(t) {
+  const e = t.pending;
+  const x = parseFloat(getStr(e.raw, 10, '0')), y = parseFloat(getStr(e.raw, 20, '0'));
+  R.selected.clear(); R.selected.add(e);
+  $('#ptAskTxt').textContent = `Pont: X ${fmtC(x)}  Y ${fmtC(y)}`;
+  $('#ptAsk').hidden = false; $('#cmdMain').hidden = true;
+  $('#ptMove').classList.toggle('primary', t.moving);
+  $('#cmdPrompt').textContent = t.prompt();
+  R.renderOverlay();
+}
+function closePtAsk(t) {
+  $('#ptAsk').hidden = true; $('#cmdMain').hidden = false;
+  if (t && t.pending) R.selected.delete(t.pending);
+  if (t) { t.pending = null; t.moving = false; }
+  if (S.tool === t) $('#cmdPrompt').textContent = t.prompt();
+  R.renderOverlay();
+}
+$('#ptYes').onclick = () => { const t = S.tool; if (!t || !t.pending) return closePtAsk(null); closePtAsk(t); toast('Pont rögzítve', 1200); };
+$('#ptMove').onclick = () => { const t = S.tool; if (!t || !t.pending) return; t.moving = true; askPoint(t); toast('Koppints a pont új helyére', 1800); };
+$('#ptDel').onclick = () => {
+  const t = S.tool; if (!t || !t.pending) return closePtAsk(null);
+  const e = t.pending;
+  const op = beginOp([e], { label: 'pont törlése' });
+  e.deleted = true; R.update([e]); commitOp(op); fullRender();
+  closePtAsk(t); toast('Pont törölve', 1200);
+};
 
 function toolPoint(p) {
   const t = S.tool;
@@ -1097,7 +1209,7 @@ stage.addEventListener('pointerdown', (e) => {
   }
   if (S.tool) {
     gesture = { kind: 'aim', pt: e.pointerType, sx: x, sy: y, moved: false };
-    aimAt(x, y, true, e.pointerType);
+    aimAt(x, y, true, S.toolName === 'point' && e.pointerType === 'touch' ? 'tap' : e.pointerType);
     gesture.start = S.cursor && S.cursor.w;
     R.renderOverlay(); showCoords();
     return;
@@ -1243,6 +1355,8 @@ function endPointer(e, cancelled) {
     case 'pan': fullRender(); break;
     case 'pending': handleTap(x, y); break;
     case 'aim':
+      // pont: rövid koppintásnál pontosan az ujj alá (eltolt célkereszt nélkül)
+      if (S.toolName === 'point' && !g.moved && g.pt === 'touch') aimAt(x, y, true, 'tap');
       if (S.cursor) { const w = S.cursor.w; S.cursor = null; toolPoint(w); }
       showCoords();
       break;
@@ -1297,6 +1411,7 @@ stage.addEventListener('wheel', (e) => {
 
 function handleTap(x, y) {
   const [wx, wy] = R.toWorld(x, y);
+  if (S.pickOnce) { const f = S.pickOnce; S.pickOnce = null; f(wx, wy); return; }
   const hit = R.pick(wx, wy, 14 / R.view.s);
   // fotópont: koppintásra megnyílik a kép
   const ph = hit && !S.multi ? photoRefOf(hit) : null;
@@ -2190,6 +2305,7 @@ function takeGeoPhoto() {
 }
 
 function photoLines(fix, note) {
+  const dirTxt = fix && Number.isFinite(fix.heading) ? 'Irány ' + fmtDir(fix.heading) : '';
   const d = new Date();
   const L = [d.toLocaleString('hu-HU')];
   if (fix) {
@@ -2198,6 +2314,7 @@ function photoLines(fix, note) {
     L.push(`WGS84 ${fix.lat.toFixed(7)}, ${fix.lon.toFixed(7)}`);
     L.push(`±${fix.acc < 10 ? fix.acc.toFixed(1) : Math.round(fix.acc)} m · ${fix.src || 'GPS'}${Number.isFinite(fix.alt) ? ` · h ${fix.alt.toFixed(1)} m` : ''}`);
   } else L.push('Helyadat nélkül');
+  if (dirTxt) L.push(dirTxt);
   if (note) L.push(note);
   if (S.dw && S.file && S.file.name) L.push(S.file.name);
   return L;
@@ -2229,7 +2346,7 @@ async function logPhoto(out, name, fix, note, g) {
   const [E, N] = wgsToEov(fix.lon, fix.lat);
   await putPhoto({
     id: name, name, time: Date.now(), lat: fix.lat, lon: fix.lon, alt: Number.isFinite(fix.alt) ? fix.alt : null, acc: fix.acc, src: fix.src || 'GPS',
-    note: note || '', drawing: S.dw && S.file ? S.file.name : '', eov: [E, N],
+    note: note || '', drawing: S.dw && S.file ? S.file.name : '', eov: [E, N], dir: Number.isFinite(fix.heading) ? fix.heading : null,
     img: new Blob([img], { type: 'image/jpeg' }), thumb: new Blob([thumb], { type: 'image/jpeg' }),
   });
 }
@@ -2245,6 +2362,8 @@ function showPhotoSheet(bytes, mime) {
     <img id="phImg" src="${url}" style="width:100%;max-height:38vh;object-fit:contain;border-radius:8px;background:#000">
     <div id="phLoc" class="iono-now mid" style="margin-top:8px"></div>
     <div class="row"><label>Megjegyzés</label><input id="phNote" placeholder="pl. akna 12, oszlop, sérülés…" value=""></div>
+    <div class="row"><label>Irány (°)</label><input id="phDir" type="number" inputmode="numeric" min="0" max="360" step="1" placeholder="nincs megadva" style="flex:1"><button id="phDirBtn" data-icon="nav">Iránytű</button></div>
+    <div id="phDirInfo" class="muted" style="font-size:12px;margin:-2px 0 6px"></div>
     <label class="layer"><input type="checkbox" id="phStamp" ${stampDef ? 'checked' : ''}> <span class="nm">Koordináták és dátum ráírása a képre</span></label>
     <label class="layer" ${canPoint ? '' : 'hidden'}><input type="checkbox" id="phPoint" ${pointDef ? 'checked' : ''}> <span class="nm">Fotópont a rajzba (FOTO réteg, a kép nevével)</span></label>
     <div class="btnrow">
@@ -2256,6 +2375,30 @@ function showPhotoSheet(bytes, mime) {
     <p class="muted" style="font-size:12px">A hely a kép adatai (EXIF GPS) közé kerül, így a Galéria, a Google Fotók, a Google Earth és a térképes programok a helyén mutatják. ${native ? 'A képek a Képek / DWG Mobile mappába kerülnek.' : ''}</p>`, (body) => {
     const loc = body.querySelector('#phLoc');
     let final = null;
+    // ---- a fotó iránya: élő iránytű, rögzítés, vagy kézi megadás ----
+    const dirIn = body.querySelector('#phDir'), dirBtn = body.querySelector('#phDirBtn'), dirInfo = body.querySelector('#phDirInfo');
+    let stopC = null, live = false;
+    const stopCompassNow = () => { if (stopC) { stopC(); stopC = null; } live = false; dirBtn.textContent = 'Iránytű'; };
+    const startC = async () => {
+      if (!(await compassPermission())) { dirInfo.textContent = 'Az iránytű nincs engedélyezve – írd be az irányt kézzel (0° = észak, 90° = kelet).'; return; }
+      stopCompassNow();
+      live = true; dirBtn.textContent = 'Rögzítés';
+      dirInfo.textContent = 'Iránytű indul…';
+      stopC = startCompass((d) => {
+        if (!live) return;
+        if (!d) { stopCompassNow(); dirInfo.textContent = 'Ezen az eszközön nincs iránytű – írd be az irányt kézzel (0° = észak, 90° = kelet).'; return; }
+        dirIn.value = Math.round(d.h) % 360;
+        dirInfo.textContent = `Élő: ${fmtDir(d.h)} – ${d.flat ? 'tartsd a telefont függőlegesen, a kamerával a fotó irányába' : 'fordítsd a kamerát a fotó irányába, majd Rögzítés'}`;
+      }, () => photoPickFix(st));
+    };
+    dirBtn.onclick = () => {
+      if (live) { stopCompassNow(); dirInfo.textContent = dirIn.value !== '' ? 'Rögzítve: ' + fmtDir(+dirIn.value) : ''; }
+      else startC();
+    };
+    dirIn.oninput = () => { stopCompassNow(); const v = parseFloat(dirIn.value); dirInfo.textContent = Number.isFinite(v) ? 'Kézzel: ' + fmtDir(v) : 'Irány nélkül'; };
+    const readDir = () => { const v = parseFloat(dirIn.value); return dirIn.value !== '' && Number.isFinite(v) ? ((v % 360) + 360) % 360 : null; };
+    if (needsCompassPermission()) dirInfo.textContent = 'A fotó irányához koppints az Iránytű gombra, vagy írd be kézzel.';
+    else if (S.settings.photoCompass !== false) startC();
     const render = () => {
       if (!loc.isConnected) return;
       const fix = photoPickFix(st);
@@ -2271,7 +2414,7 @@ function showPhotoSheet(bytes, mime) {
     const tick = setInterval(() => {
       if (!loc.isConnected || $('#sheet').hidden || S.sheetName !== 'Fotó helyadattal') {
         // a lap bezárult: a helymeghatározás leáll (akkumulátorkímélés)
-        clearInterval(tick); URL.revokeObjectURL(url);
+        clearInterval(tick); URL.revokeObjectURL(url); stopCompassNow();
         if (st && photoFix === st) { st.stop(); photoFix = null; }
         return;
       }
@@ -2279,8 +2422,12 @@ function showPhotoSheet(bytes, mime) {
     }, 1000);
     render();
     const result = async () => {
-      const fix = photoPickFix(st);
-      if (!fix && !(await confirmBox('Fotó', 'Még nincs helyadat. Mented hely nélkül?', 'Mentés hely nélkül'))) return null;
+      const fix0 = photoPickFix(st);
+      if (!fix0 && !(await confirmBox('Fotó', 'Még nincs helyadat. Mented hely nélkül?', 'Mentés hely nélkül'))) return null;
+      // a kép iránya (nem a GPS haladási iránya!) kerül az EXIF-be és a rajzba
+      if (live) stopCompassNow();
+      const dir = readDir();
+      const fix = fix0 ? { ...fix0, heading: dir != null ? dir : undefined } : null;
       final = fix;
       const note = body.querySelector('#phNote').value.trim();
       const stamp = body.querySelector('#phStamp').checked;
@@ -2300,18 +2447,20 @@ function showPhotoSheet(bytes, mime) {
           const emb = S.dw.isR12 ? null : await compactJpeg(new Blob([out], { type: 'image/jpeg' })).catch(() => null);
           const dw = S.dw, prev = dw.currentLayer;
           const op = beginOp([]);
+          const newEnts = [];
           dw.ensureLayer('FOTO', 6);
           dw.currentLayer = 'FOTO';
           const e1 = dw.makePoint(x, y);
           const e2 = dw.makeText(x + defaultTextHeight() * 0.6, y + defaultTextHeight() * 0.3, defaultTextHeight(), name.replace(/\.jpg$/, '') + (note ? ' ' + note : ''), 0);
           dw.currentLayer = prev;
           // a fotó neve az elemekhez kötve (xdata), így koppintásra megnyitható
+          const meta = { lat: fix.lat, lon: fix.lon, acc: fix.acc, alt: fix.alt, t: Date.now(), src: fix.src, n: note, d: dir };
           if (!dw.isR12) {
-            const meta = { lat: fix.lat, lon: fix.lon, acc: fix.acc, alt: fix.alt, t: Date.now(), src: fix.src, n: note };
             setPhotoXdata(dw, e1, name, meta, emb);
             setPhotoXdata(dw, e2, name, meta, null);
           }
-          R.update([e1, e2]); commitOp(op, [e1, e2]); R.render();
+          if (dir != null) { const e3 = photoCone(dw, x, y, fix, dir, name, meta); if (e3) { R.update([e3]); newEnts.push(e3); } }
+          R.update([e1, e2]); commitOp(op, [e1, e2, ...newEnts]); R.render();
         } else if (canPoint && pt) S.settings.photoPoint = pt.checked;
         saveSettings();
         busy(null);
@@ -2368,6 +2517,7 @@ function setPhotoXdata(dw, e, name, meta, jpeg) {
     if (meta.t) m.t = meta.t;
     if (meta.src) m.src = String(meta.src).slice(0, 20);
     if (meta.n) m.n = String(meta.n).slice(0, 80);
+    if (Number.isFinite(meta.d)) m.d = Math.round(meta.d * 10) / 10;
   }
   if (Number.isFinite(m.lat)) {
     e.raw.push([1001, 'PE_URL'], [1000, mapsUrl(m.lat, m.lon)], [1002, '{'], [1000, 'Fotó helye: ' + name], [1002, '{'], [1071, '1'], [1002, '}'], [1002, '}']);
@@ -2379,6 +2529,69 @@ function setPhotoXdata(dw, e, name, meta, jpeg) {
     for (let i = 0; i < jpeg.length; i++) hex += (jpeg[i] < 16 ? '0' : '') + jpeg[i].toString(16);
     hex = hex.toUpperCase();
     for (let i = 0; i < hex.length; i += 254) e.raw.push([1004, hex.slice(i, i + 254)]);
+  }
+}
+
+/** Látószög-jel (V alak) a fotóponton: a fotó irányába nyílik. FOTO réteg, a fotóhoz kötve. */
+function photoCone(dw, x, y, fix, dir, name, meta) {
+  if (!Number.isFinite(dir) || !fix || !Number.isFinite(fix.lat)) return null;
+  const a = gridAngle(geo.fromWgs, fix.lat, fix.lon, dir);
+  const L = defaultTextHeight() * 3, w = 0.45; // ~±26° látószög
+  const prev = dw.currentLayer;
+  dw.ensureLayer('FOTO', 6); dw.currentLayer = 'FOTO';
+  const e = dw.makePolyline([x + L * Math.cos(a + w), y + L * Math.sin(a + w), x, y, x + L * Math.cos(a - w), y + L * Math.sin(a - w)], false);
+  dw.currentLayer = prev;
+  if (!dw.isR12) setPhotoXdata(dw, e, name, meta, null);
+  return e;
+}
+
+/** A fotó irányának módosítása a rajzban (xdata, látószög-jel) és a telefonos fotónaplóban. */
+async function updatePhotoDir(name, dir) {
+  const ents = S.dw.entities.filter(e => !e.deleted && photoRefOf(e) === name);
+  const pt = ents.find(e => e.geo && e.geo.type === 'POINT');
+  if (!pt) { toast('Nincs ilyen fotópont a rajzban'); return false; }
+  const emb = embeddedPhoto(name);
+  const meta = { ...((emb && emb.meta) || {}) };
+  const px = parseFloat(getStr(pt.raw, 10, '0')), py = parseFloat(getStr(pt.raw, 20, '0'));
+  if (!Number.isFinite(meta.lat) && geo.toWgs) { const w = geo.toWgs(px, py); meta.lon = w[0]; meta.lat = w[1]; }
+  if (dir == null) delete meta.d; else meta.d = dir;
+  const op = beginOp(ents, { label: 'fotó iránya' });
+  const fresh = [];
+  for (const e of ents) {
+    const t = e.geo && e.geo.type;
+    if (t === 'LWPOLYLINE' || t === 'POLYLINE') { e.deleted = true; continue; }
+    setPhotoXdata(S.dw, e, name, meta, e === pt && emb && emb.jpeg ? emb.jpeg : null);
+  }
+  if (dir != null) { const c = photoCone(S.dw, px, py, meta, dir, name, meta); if (c) fresh.push(c); }
+  R.update([...ents, ...fresh]); commitOp(op, fresh); fullRender();
+  try { const rec = await getPhoto(name); if (rec) { rec.dir = dir; await putPhoto(rec); } } catch (_) {}
+  return true;
+}
+
+/** Irány megadása: szám, koppintás a rajzon (merre néz a kép), vagy törlés. */
+async function askPhotoDir(name, cur) {
+  const r = await modal('A fotó iránya', `
+    <p class="muted">Merre néz a kép? 0° = észak, 90° = kelet, 180° = dél, 270° = nyugat.</p>
+    <div class="row"><label>Irány (°)</label><input id="pdIn" type="number" inputmode="numeric" min="0" max="360" step="1" value="${Number.isFinite(cur) ? Math.round(cur) : ''}"></div>
+    <button class="choice" data-choice="pick">Koppintás a rajzon<small>Koppints arra a pontra (pl. aknára, oszlopra), amelyet a kép mutat – az irány a fotópontból oda mutat.</small></button>`,
+  [{ label: 'Mégse', value: null }, ...(Number.isFinite(cur) ? [{ label: 'Irány törlése', value: 'clear' }] : []), { label: 'OK', value: 'ok', primary: true }]);
+  if (r === 'clear') return updatePhotoDir(name, null);
+  if (r === 'ok') {
+    const v = parseFloat((document.getElementById('pdIn') || {}).value);
+    if (!Number.isFinite(v)) return toast('Nincs megadva irány');
+    return updatePhotoDir(name, ((v % 360) + 360) % 360);
+  }
+  if (r === 'pick') {
+    const pt = S.dw.entities.find(e => !e.deleted && e.geo && e.geo.type === 'POINT' && photoRefOf(e) === name);
+    if (!pt || !geo.toWgs) return toast('A rajz nincs georeferálva');
+    closeSheet();
+    toast('Koppints arra a pontra, amerre a fotó néz', 4000);
+    S.pickOnce = async (wx, wy) => {
+      const a = geo.toWgs(parseFloat(getStr(pt.raw, 10, '0')), parseFloat(getStr(pt.raw, 20, '0')));
+      const b = geo.toWgs(wx, wy);
+      const d = Math.round(photoBearing(a[1], a[0], b[1], b[0]) * 10) / 10;
+      if (await updatePhotoDir(name, d)) { toast('Irány: ' + fmtDir(d), 2500); openDrawingPhoto(name); }
+    };
   }
 }
 
@@ -2431,7 +2644,7 @@ async function openDrawingPhoto(name) {
   let fromDrawing = false;
   if ((!rec || !rec.img) && emb && emb.jpeg) {
     const m = emb.meta || {};
-    rec = { img: new Blob([emb.jpeg], { type: 'image/jpeg' }), lat: m.lat, lon: m.lon, acc: m.acc, alt: m.alt, time: m.t, src: m.src, note: m.n || '' };
+    rec = { img: new Blob([emb.jpeg], { type: 'image/jpeg' }), lat: m.lat, lon: m.lon, acc: m.acc, alt: m.alt, time: m.t, src: m.src, note: m.n || '', dir: m.d };
     fromDrawing = true;
   }
   if (!rec || !rec.img) {
@@ -2442,6 +2655,9 @@ async function openDrawingPhoto(name) {
     return;
   }
   const hasLoc = Number.isFinite(rec.lat) && Number.isFinite(rec.lon);
+  // az irány a rajzban (xdata) az irányadó, mert ott utólag is módosítható
+  const dir = emb && emb.meta && Number.isFinite(emb.meta.d) ? emb.meta.d : Number.isFinite(rec.dir) ? rec.dir : null;
+  const inDrawing = S.dw && S.dw.entities.some(e => !e.deleted && e.geo && e.geo.type === 'POINT' && photoRefOf(e) === name);
   const url = URL.createObjectURL(rec.img);
   const t = rec.time ? new Date(rec.time) : null;
   const eov = hasLoc ? (rec.eov || wgsToEov(rec.lon, rec.lat)) : null;
@@ -2455,6 +2671,7 @@ async function openDrawingPhoto(name) {
       ${eov ? `<div>EOV</div><div>Y ${eov[0].toFixed(2)} · X ${eov[1].toFixed(2)}</div>` : ''}
       ${hasLoc ? `<div>WGS84</div><div><a href="#" id="dpMapLink">${rec.lat.toFixed(7)}, ${rec.lon.toFixed(7)}</a></div>` : ''}
       ${Number.isFinite(rec.acc) ? `<div>Pontosság</div><div>±${rec.acc < 10 ? rec.acc.toFixed(1) : Math.round(rec.acc)} m (${esc(rec.src || 'GPS')})</div>` : ''}
+      <div>Irány</div><div>${dir != null ? esc(fmtDir(dir)) : '<span class="muted">nincs megadva</span>'}</div>
       ${rec.note ? `<div>Megjegyzés</div><div>${esc(rec.note)}</div>` : ''}
       <div>Fájl</div><div>${esc(name)}${dims ? `<br><span class="muted">${esc(dims)}</span>` : ''}</div>
     </div>
@@ -2462,6 +2679,7 @@ async function openDrawingPhoto(name) {
       <button class="primary" id="dpFull">Teljes képernyő</button>
       ${hasLoc ? '<button id="dpMap" data-icon="nav">Térképen</button><button id="dpNav">Navigáció ide</button>' : ''}
       <button id="dpShare">Megosztás</button>
+      ${inDrawing ? '<button id="dpDir" data-icon="nav">Irány…</button>' : ''}
       ${canEmbed ? '<button id="dpEmbed">Beágyazás a rajzba</button>' : ''}
     </div>`, (body) => {
     const full = () => {
@@ -2481,6 +2699,8 @@ async function openDrawingPhoto(name) {
       body.querySelector('#dpMap').onclick = showMap;
       body.querySelector('#dpNav').onclick = () => openUrl(`https://www.google.com/maps/dir/?api=1&destination=${rec.lat.toFixed(7)},${rec.lon.toFixed(7)}&travelmode=${S.settings.navMode || 'driving'}`);
     }
+    const db = body.querySelector('#dpDir');
+    if (db) db.onclick = async () => { const ok = await askPhotoDir(name, dir); if (ok === true && !S.pickOnce) openDrawingPhoto(name); };
     const eb = body.querySelector('#dpEmbed');
     if (eb) eb.onclick = async () => {
       // régebbi fotópont: a kép utólagos beágyazása a pontba (a feliratba csak a hivatkozás kerül)
@@ -2492,7 +2712,7 @@ async function openDrawingPhoto(name) {
       busy(null);
       if (!jpeg) return toast('A kép nem tömöríthető elég kicsire');
       const op = beginOp(ents, { label: 'fotó beágyazása' });
-      const meta = { lat: rec.lat, lon: rec.lon, acc: rec.acc, alt: rec.alt, t: rec.time, src: rec.src, n: rec.note };
+      const meta = { lat: rec.lat, lon: rec.lon, acc: rec.acc, alt: rec.alt, t: rec.time, src: rec.src, n: rec.note, d: dir };
       for (const e of ents) setPhotoXdata(S.dw, e, name, meta, e === pt ? jpeg : null);
       refreshEnts(ents); commitOp(op);
       eb.remove();

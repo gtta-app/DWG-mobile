@@ -48,6 +48,9 @@ svg.ic { width: 22px; height: 22px; display: block; fill: none; stroke: currentC
 #cmdbar { background: var(--panel); border-top: 1px solid var(--line); padding: 6px 8px; z-index: 5; }
 #cmdPrompt { font-size: 14px; color: #ffd36a; margin-bottom: 5px; }
 .cmdrow { display: flex; gap: 6px; }
+#ptAsk { margin-bottom: 4px; }
+#ptAskTxt { font-family: ui-monospace, "Roboto Mono", monospace; font-size: 13px; color: var(--muted, #9aa); margin-bottom: 6px; }
+#ptAsk .cmdrow button { flex: 1; }
 #cmdInput { flex: 1; min-width: 0; font-family: ui-monospace, "Roboto Mono", monospace; }
 
 #toolbar, #selbar { display: flex; gap: 4px; overflow-x: auto; padding: 6px 6px calc(6px + var(--safe-bottom)); background: var(--panel); border-top: 1px solid var(--line); scrollbar-width: none; z-index: 5; }

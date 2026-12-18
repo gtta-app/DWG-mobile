@@ -135,12 +135,13 @@ ${folders.join('\n')}
 }
 
 // ---------------- Fotók KML / KMZ ----------------
-const PHOTO_STYLE = `<Style id="foto"><IconStyle><scale>1.1</scale><Icon><href>http://maps.google.com/mapfiles/kml/shapes/camera.png</href></Icon></IconStyle><LabelStyle><scale>0.8</scale></LabelStyle></Style>`;
+const PHOTO_STYLE = `<Style id="foto"><IconStyle><scale>1.1</scale><Icon><href>http://maps.google.com/mapfiles/kml/shapes/camera.png</href></Icon></IconStyle><LabelStyle><scale>0.8</scale></LabelStyle><LineStyle><color>ff00b4ff</color><width>3</width></LineStyle></Style>`;
 
 /**
  * Fotók mappája (Folder). photos: [{ name, time, lat, lon, alt, acc, src, note, eov:[Y,X]? }]
  * embed: a kép a KMZ files/ mappájában van (a buborékban megjelenik).
  */
+const WIND = ['É', 'ÉÉK', 'ÉK', 'KÉK', 'K', 'KDK', 'DK', 'DDK', 'D', 'DDNy', 'DNy', 'NyDNy', 'Ny', 'NyÉNy', 'ÉNy', 'ÉÉNy'];
 export function photoFolderKml(photos, embed) {
   const marks = photos.map(p => {
     const t = new Date(p.time);
@@ -150,6 +151,7 @@ export function photoFolderKml(photos, embed) {
       ['WGS84', `${p.lat.toFixed(7)}, ${p.lon.toFixed(7)}`],
       ['Pontosság', Number.isFinite(p.acc) ? `±${p.acc < 10 ? p.acc.toFixed(1) : Math.round(p.acc)} m (${p.src || 'GPS'})` : '–'],
       Number.isFinite(p.alt) ? ['Magasság', `${p.alt.toFixed(1)} m`] : null,
+      Number.isFinite(p.dir) ? ['Irány', `${Math.round(p.dir)}° (${WIND[Math.round(p.dir / 22.5) % 16]})`] : null,
       p.note ? ['Megjegyzés', p.note] : null,
       p.drawing ? ['Rajz', p.drawing] : null,
       ['Fájl', p.name],
@@ -157,7 +159,16 @@ export function photoFolderKml(photos, embed) {
     const img = embed ? `<img src="files/${p.name}" width="480"><br>` : '';
     const desc = `${img}<table>${rows.map(([k, v]) => `<tr><td><b>${xmlEsc(k)}</b></td><td>${xmlEsc(v)}</td></tr>`).join('')}</table>`;
     const title = p.note ? p.note : p.name.replace(/\.jpg$/i, '');
-    return `<Placemark><name>${xmlEsc(title)}</name><TimeStamp><when>${t.toISOString()}</when></TimeStamp><styleUrl>#foto</styleUrl><description><![CDATA[${desc.replace(/]]>/g, ']] >')}]]></description><Point><coordinates>${p.lon.toFixed(8)},${p.lat.toFixed(8)},0</coordinates></Point></Placemark>`;
+    const pt = `<Point><coordinates>${p.lon.toFixed(8)},${p.lat.toFixed(8)},0</coordinates></Point>`;
+    let geom = pt, look = '';
+    if (Number.isFinite(p.dir)) {
+      // irány: 20 m-es vonal a fotó irányába, és a Google Earth a fotó irányába nézve repül a pontra
+      const r = Math.PI / 180, d = 20 / 111320;
+      const lat2 = p.lat + d * Math.cos(p.dir * r), lon2 = p.lon + d * Math.sin(p.dir * r) / Math.cos(p.lat * r);
+      geom = `<MultiGeometry>${pt}<LineString><coordinates>${p.lon.toFixed(8)},${p.lat.toFixed(8)},0 ${lon2.toFixed(8)},${lat2.toFixed(8)},0</coordinates></LineString></MultiGeometry>`;
+      look = `<LookAt><longitude>${p.lon.toFixed(8)}</longitude><latitude>${p.lat.toFixed(8)}</latitude><altitude>0</altitude><heading>${p.dir.toFixed(1)}</heading><tilt>70</tilt><range>40</range></LookAt>`;
+    }
+    return `<Placemark><name>${xmlEsc(title)}</name>${look}<TimeStamp><when>${t.toISOString()}</when></TimeStamp><styleUrl>#foto</styleUrl><description><![CDATA[${desc.replace(/]]>/g, ']] >')}]]></description>${geom}</Placemark>`;
   });
   return `<Folder><name>Fotók</name>${marks.join('\n')}</Folder>`;
 }
