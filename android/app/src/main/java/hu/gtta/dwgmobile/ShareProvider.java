@@ -53,7 +53,6 @@ public class ShareProvider extends ContentProvider {
         if (n != null && n.toLowerCase().endsWith(".kmz")) return "application/vnd.google-earth.kmz";
         if (n != null && n.toLowerCase().endsWith(".dxf")) return "application/dxf";
         if (n != null && n.toLowerCase().endsWith(".jpg")) return "image/jpeg";
-        if (n != null && n.toLowerCase().endsWith(".apk")) return "application/vnd.android.package-archive";
         return "application/octet-stream";
     }
 

@@ -223,3 +223,32 @@ export async function stampImage(blob, lines, maxDim = 0, quality = 0.92) {
   if (!out) throw new Error('A kép nem kódolható');
   return new Uint8Array(await out.arrayBuffer());
 }
+
+/**
+ * A lehető legkisebb, de még jól látható JPEG a rajzba ágyazáshoz.
+ * Az AutoCAD egy elemhez legfeljebb ~16 KB kiegészítő adatot (xdata) enged,
+ * ezért a kép mérete és minősége addig csökken, amíg belefér a maxBytes-ba.
+ */
+export async function compactJpeg(blob, maxBytes = 14000) {
+  let best = null;
+  for (const dim of [800, 640, 512, 400, 320, 256]) {
+    for (const q of [0.6, 0.48, 0.38, 0.3]) {
+      const out = await stampImage(blob, null, dim, q);
+      if (!best || out.length < best.length) best = out;
+      if (out.length <= maxBytes) return out;
+    }
+  }
+  return best && best.length <= maxBytes ? best : null;
+}
+
+/** JPEG szélesség × magasság (SOF marker) – a megjelenítéshez. */
+export function jpegSize(b) {
+  let i = 2;
+  while (i + 9 < b.length) {
+    if (b[i] !== 0xFF) { i++; continue; }
+    const m = b[i + 1], len = (b[i + 2] << 8) | b[i + 3];
+    if (m >= 0xC0 && m <= 0xCF && m !== 0xC4 && m !== 0xC8 && m !== 0xCC) return [(b[i + 7] << 8) | b[i + 8], (b[i + 5] << 8) | b[i + 6]];
+    i += 2 + len;
+  }
+  return null;
+}

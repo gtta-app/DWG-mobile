@@ -1,6 +1,6 @@
 {
-  "version": "1.10.0",
-  "versionCode": 19,
+  "version": "1.11.0",
+  "versionCode": 20,
   "apk": "https://github.com/gtta-app/dwg-mobile/raw/main/download/dwg-mobile.apk",
-  "notes": "Új: fotók KML/KMZ exportja (Menü → Fotók listája / KML-KMZ export): a KMZ a képeket is tartalmazza, a Google Earth-ben a fotópontra koppintva látszik a kép, idő, koordináta, megjegyzés; csak KML is választható\nÚj: a rajz KML exportjába a rajz területén készült fotók is bekerülhetnek (KMZ)\nFotó helyadattal (1.9)"
+  "notes": "Új: a fotópontra koppintva a rajzban megnyílik a kép; a kép tömörítve (≤14 KB) a rajzba ágyazódik, így a DWG-ből bármely eszközön megnyitható; a pont AutoCAD-ben is kattintható (Térkép link)\nJavítás: a Play Protect figyelmeztetés miatt az alkalmazás nem kér többé csomagtelepítő/-törlő engedélyt; a frissítést a böngésző tölti le\nFotók KML/KMZ export (1.10)"
 }
