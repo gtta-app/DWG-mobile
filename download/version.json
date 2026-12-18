@@ -1,6 +1,6 @@
 {
-  "version": "1.12.1",
-  "versionCode": 22,
+  "version": "1.12.2",
+  "versionCode": 23,
   "apk": "https://github.com/gtta-app/dwg-mobile/raw/main/download/dwg-mobile.apk",
-  "notes": "Új: a lerakott pontok jól látható jelet kapnak (kör + kereszt) – az alkalmazásban és a mentett DWG/DXF-ben is (AutoCAD, ZWCAD)\n1.12: fotó iránya – élő iránytű vagy kézi megadás; EXIF-be, a rajzba (látószög-jel) és a KMZ-be is bekerül; a rajzban utólag módosítható (koppintás arra, amerre a kép néz)\nÚj: Mentés másként → DWG + fotók (ZIP): számítógépen (AutoCAD, BricsCAD, ZWCAD) a fotók a helyükön látszanak a rajzban\nEgyszerűbb pontlerakás – koppintásra a pont az ujj alá kerül, és megkérdezi, jó helyen van-e (Igen / Áthelyezem / Törlés)"
+  "notes": "Javítás: a fotópont felirata és képe a látószög-jellel ellentétes oldalra kerül (nem takarják egymást); irány módosításakor a felirat is átkerül\nJavítás: áthelyezett pont azonnal az új helyén látszik\nÚj: a lerakott pontok jól látható jelet kapnak (kör + kereszt) – az alkalmazásban és a mentett DWG/DXF-ben is (AutoCAD, ZWCAD)\n1.12: fotó iránya – élő iránytű vagy kézi megadás; EXIF-be, a rajzba (látószög-jel) és a KMZ-be is bekerül; a rajzban utólag módosítható (koppintás arra, amerre a kép néz)\nÚj: Mentés másként → DWG + fotók (ZIP): számítógépen (AutoCAD, BricsCAD, ZWCAD) a fotók a helyükön látszanak a rajzban\nEgyszerűbb pontlerakás – koppintásra a pont az ujj alá kerül, és megkérdezi, jó helyen van-e (Igen / Áthelyezem / Törlés)"
 }

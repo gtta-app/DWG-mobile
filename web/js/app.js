@@ -1,6 +1,6 @@
 // DWG Mobile – fő alkalmazás
 import { decodeDxfBytes, parseDxf, writeDxf, encodeText, isBinaryDxf, isDwg, NEW_DRAWING_DXF, getStr } from './dxf.js';
-import { Drawing, entType, rawAci, K_TEXT } from './model.js';
+import { Drawing, entType, rawAci, K_TEXT, textWidth } from './model.js';
 import { Renderer } from './render.js';
 import {
   transformEntity, moveMatrix, rotateMatrix, snapshot, restore, cloneEntity, setLayer, setColor,
@@ -449,8 +449,11 @@ async function savePhotoPackage(format, version) {
       if ((readExif(jpeg).orientation || 1) > 1) jpeg = await stampImage(new Blob([jpeg]), null, 1600, 0.85);
       const sz = jpegSize(jpeg); if (!sz) { missing.push(name); continue; }
       const px = parseFloat(getStr(pt.raw, 10, '0')), py = parseFloat(getStr(pt.raw, 20, '0'));
-      const W = th * 8, H = W * sz[1] / sz[0];
-      items.push({ file: name, x: px + th * 0.6, y: py - th * 0.6 - H, wPx: sz[0], hPx: sz[1], width: W, layer: 'FOTO_KEP' });
+      const te = S.dw.entities.find(e => !e.deleted && e.geo && e.geo.type === 'TEXT' && photoRefOf(e) === name);
+      const lh = te ? parseFloat(getStr(te.raw, 40, String(th))) || th : th;
+      const W = lh * 8, H = W * sz[1] / sz[0]; // a kép a felirathoz méretezve
+      const lay = photoLayout(photoGridAngle(name), lh, te ? labelWidth(getStr(te.raw, 1, ''), lh) : 0, W, H);
+      items.push({ file: name, x: px + lay.ix, y: py + lay.iy, wPx: sz[0], hPx: sz[1], width: W, layer: 'FOTO_KEP' });
       files.push({ name, data: jpeg });
     }
     if (!items.length) { busy(null); return modal('DWG + fotók', '<p>A rajz fotóinak képe nincs meg ezen az eszközön, és a rajzba sincs beágyazva.</p>', [{ label: 'OK', value: 1 }]); }
@@ -905,7 +908,7 @@ function movePointEnt(e, p) {
   const ix = e.raw.findIndex(q => q[0] === 10), iy = e.raw.findIndex(q => q[0] === 20);
   if (ix >= 0) e.raw[ix] = [10, r6(p[0])];
   if (iy >= 0) e.raw[iy] = [20, r6(p[1])];
-  R.update([e]); commitOp(op); R.render();
+  refreshEnts([e]); commitOp(op); R.render();
 }
 function askPoint(t) {
   const e = t.pending;
@@ -2451,7 +2454,9 @@ function showPhotoSheet(bytes, mime) {
           dw.ensureLayer('FOTO', 6);
           dw.currentLayer = 'FOTO';
           const e1 = dw.makePoint(x, y);
-          const e2 = dw.makeText(x + defaultTextHeight() * 0.6, y + defaultTextHeight() * 0.3, defaultTextHeight(), name.replace(/\.jpg$/, '') + (note ? ' ' + note : ''), 0);
+          const th = defaultTextHeight(), label = name.replace(/\.jpg$/, '') + (note ? ' ' + note : '');
+          const lay = photoLayout(dir != null ? gridAngle(geo.fromWgs, fix.lat, fix.lon, dir) : null, th, labelWidth(label, th));
+          const e2 = dw.makeText(x + lay.tx, y + lay.ty, th, label, 0);
           dw.currentLayer = prev;
           // a fotó neve az elemekhez kötve (xdata), így koppintásra megnyitható
           const meta = { lat: fix.lat, lon: fix.lon, acc: fix.acc, alt: fix.alt, t: Date.now(), src: fix.src, n: note, d: dir };
@@ -2532,6 +2537,28 @@ function setPhotoXdata(dw, e, name, meta, jpeg) {
   }
 }
 
+/**
+ * Felirat és kép helye a fotópont körül (eltolás a ponttól), hogy ne takarja a látószög-jel:
+ * irány nélkül a felirat jobbra fent, a kép jobbra lent; iránnyal az iránnyal ellentétes oldalra kerülnek.
+ * a: a látószög rajzi szöge (radián) vagy null; tw: a felirat szélessége; W, H: a kép mérete.
+ */
+function photoLayout(a, th, tw, W = 0, H = 0) {
+  if (a == null) return { tx: th * 0.6, ty: th * 0.3, ix: th * 0.6, iy: -th * 0.6 - H };
+  const hx = Math.cos(a) > 0.45 ? -1 : 1, vy = Math.sin(a) > 0 ? -1 : 1;
+  const tx = hx > 0 ? th * 0.6 : -th * 0.6 - tw;
+  const ty = vy < 0 ? -th * 1.6 : th * 0.6;
+  const ix = hx > 0 ? th * 0.6 : -th * 0.6 - W;
+  const iy = vy < 0 ? ty - th * 0.4 - H : ty + th * 1.4;
+  return { tx, ty, ix, iy };
+}
+/** A felirat szélessége bőven számolva (a CAD-betűtípusok szélesebbek lehetnek). */
+const labelWidth = (str, h) => Math.max(textWidth({ str, h, wf: 1 }), str.length * h * 0.8);
+/** A fotó látószögének rajzi szöge (radián) a rajzba írt adatokból, vagy null. */
+function photoGridAngle(name) {
+  const emb = embeddedPhoto(name), m = emb && emb.meta;
+  return m && Number.isFinite(m.d) && Number.isFinite(m.lat) ? gridAngle(geo.fromWgs, m.lat, m.lon, m.d) : null;
+}
+
 /** Látószög-jel (V alak) a fotóponton: a fotó irányába nyílik. FOTO réteg, a fotóhoz kötve. */
 function photoCone(dw, x, y, fix, dir, name, meta) {
   if (!Number.isFinite(dir) || !fix || !Number.isFinite(fix.lat)) return null;
@@ -2563,7 +2590,17 @@ async function updatePhotoDir(name, dir) {
     setPhotoXdata(S.dw, e, name, meta, e === pt && emb && emb.jpeg ? emb.jpeg : null);
   }
   if (dir != null) { const c = photoCone(S.dw, px, py, meta, dir, name, meta); if (c) fresh.push(c); }
-  R.update([...ents, ...fresh]); commitOp(op, fresh); fullRender();
+  // a felirat átkerül az iránnyal ellentétes oldalra
+  const a = dir != null && Number.isFinite(meta.lat) ? gridAngle(geo.fromWgs, meta.lat, meta.lon, dir) : null;
+  for (const e of ents) {
+    if (!e.geo || e.geo.type !== 'TEXT' || e.deleted) continue;
+    const h = parseFloat(getStr(e.raw, 40, '1')) || defaultTextHeight();
+    const lay = photoLayout(a, h, labelWidth(getStr(e.raw, 1, ''), h));
+    const ix = e.raw.findIndex(q => q[0] === 10), iy = e.raw.findIndex(q => q[0] === 20);
+    if (ix >= 0) e.raw[ix] = [10, String(Math.round((px + lay.tx) * 1e6) / 1e6)];
+    if (iy >= 0) e.raw[iy] = [20, String(Math.round((py + lay.ty) * 1e6) / 1e6)];
+  }
+  refreshEnts([...ents, ...fresh]); commitOp(op, fresh); fullRender();
   try { const rec = await getPhoto(name); if (rec) { rec.dir = dir; await putPhoto(rec); } } catch (_) {}
   return true;
 }
