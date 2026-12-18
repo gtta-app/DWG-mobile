@@ -197,7 +197,7 @@ export function photoName(d = new Date()) {
  * A kép újrarajzolása vásznon (tájolás alkalmazva), koordináta-felirattal a bal alsó sarokban.
  * lines: a felirat sorai. maxDim: a hosszabbik oldal legnagyobb mérete (0 = eredeti).
  */
-export async function stampImage(blob, lines, maxDim = 0, quality = 0.92) {
+export async function stampImage(blob, lines, maxDim = 0, quality = 0.92, north = null) {
   let bmp;
   try { bmp = await createImageBitmap(blob, { imageOrientation: 'from-image' }); }
   catch (_) { bmp = await createImageBitmap(blob); }
@@ -219,6 +219,7 @@ export async function stampImage(blob, lines, maxDim = 0, quality = 0.92) {
     ctx.fillStyle = '#fff'; ctx.textBaseline = 'top';
     lines.forEach((l, i) => ctx.fillText(l, x0 + padPx, y0 + padPx + i * lh));
   }
+  if (Number.isFinite(north)) drawNorth(ctx, w, h, north);
   const out = await new Promise((res) => cv.toBlob(res, 'image/jpeg', quality));
   if (!out) throw new Error('A kép nem kódolható');
   return new Uint8Array(await out.arrayBuffer());
@@ -251,4 +252,35 @@ export function jpegSize(b) {
     i += 2 + len;
   }
   return null;
+}
+
+/**
+ * Északjel a kép jobb felső sarkában. A kép „előre” iránya (amerre a kamera néz) felfelé mutat,
+ * így az É nyíl a fotó irányához képest -dir fokkal elforgatva mutat északra.
+ */
+function drawNorth(ctx, w, h, dir) {
+  const r = Math.max(22, Math.round(Math.min(w, h) / 14));
+  const cx = w - r * 1.5, cy = r * 1.5;
+  ctx.save();
+  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  ctx.beginPath(); ctx.arc(cx, cy, r * 1.25, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.7)'; ctx.lineWidth = Math.max(1.5, r / 14);
+  ctx.beginPath(); ctx.arc(cx, cy, r * 1.25, 0, Math.PI * 2); ctx.stroke();
+  ctx.translate(cx, cy);
+  ctx.rotate(-dir * Math.PI / 180);
+  // északi fél piros, déli fehér
+  ctx.fillStyle = '#ff3b30';
+  ctx.beginPath(); ctx.moveTo(0, -r * 0.95); ctx.lineTo(r * 0.34, 0); ctx.lineTo(-r * 0.34, 0); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath(); ctx.moveTo(0, r * 0.95); ctx.lineTo(r * 0.34, 0); ctx.lineTo(-r * 0.34, 0); ctx.closePath(); ctx.fill();
+  // „É” betű a nyíl hegyén túl, mindig álló helyzetben
+  const tx = 0, ty = -r * 1.0;
+  ctx.rotate(dir * Math.PI / 180);
+  const a = -dir * Math.PI / 180;
+  const lx = tx * Math.cos(a) - ty * Math.sin(a), ly = tx * Math.sin(a) + ty * Math.cos(a);
+  ctx.fillStyle = '#fff'; ctx.font = `700 ${Math.round(r * 0.55)}px Roboto, Arial, sans-serif`;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.strokeStyle = 'rgba(0,0,0,0.8)'; ctx.lineWidth = Math.max(2, r / 10);
+  ctx.strokeText('É', lx * 1.32, ly * 1.32); ctx.fillText('É', lx * 1.32, ly * 1.32);
+  ctx.restore();
 }
