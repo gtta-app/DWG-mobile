@@ -1029,6 +1029,16 @@ export class Drawing {
   }
 
   makePoint(x, y) {
+    // a CAD-ben is látható pontjel: ha a rajzban a pont csak egy képpont ($PDMODE 0/1),
+    // kör + kereszt lesz (34), a képernyő 2,5%-ának megfelelő méretben
+    if (!this.pdSet) {
+      this.pdSet = true;
+      const m = parseInt(this.headerVar('$PDMODE') || '0', 10) || 0;
+      if (m === 0 || m === 1) {
+        this.setHeaderVar('$PDMODE', 70, '34');
+        if (!(parseFloat(this.headerVar('$PDSIZE') || '0'))) this.setHeaderVar('$PDSIZE', 40, '-2.5');
+      }
+    }
     const r = this.newEntityHead('POINT');
     this.sub(r, 'AcDbPoint');
     r.push([10, fmtNum(x)], [20, fmtNum(y)], [30, '0']);
