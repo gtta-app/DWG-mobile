@@ -133,3 +133,87 @@ ${folders.join('\n')}
 `;
   return { xml, count };
 }
+
+// ---------------- Fotók KML / KMZ ----------------
+const PHOTO_STYLE = `<Style id="foto"><IconStyle><scale>1.1</scale><Icon><href>http://maps.google.com/mapfiles/kml/shapes/camera.png</href></Icon></IconStyle><LabelStyle><scale>0.8</scale></LabelStyle></Style>`;
+
+/**
+ * Fotók mappája (Folder). photos: [{ name, time, lat, lon, alt, acc, src, note, eov:[Y,X]? }]
+ * embed: a kép a KMZ files/ mappájában van (a buborékban megjelenik).
+ */
+export function photoFolderKml(photos, embed) {
+  const marks = photos.map(p => {
+    const t = new Date(p.time);
+    const rows = [
+      ['Idő', t.toLocaleString('hu-HU')],
+      p.eov ? ['EOV', `Y ${p.eov[0].toFixed(2)}  X ${p.eov[1].toFixed(2)}`] : null,
+      ['WGS84', `${p.lat.toFixed(7)}, ${p.lon.toFixed(7)}`],
+      ['Pontosság', Number.isFinite(p.acc) ? `±${p.acc < 10 ? p.acc.toFixed(1) : Math.round(p.acc)} m (${p.src || 'GPS'})` : '–'],
+      Number.isFinite(p.alt) ? ['Magasság', `${p.alt.toFixed(1)} m`] : null,
+      p.note ? ['Megjegyzés', p.note] : null,
+      p.drawing ? ['Rajz', p.drawing] : null,
+      ['Fájl', p.name],
+    ].filter(Boolean);
+    const img = embed ? `<img src="files/${p.name}" width="480"><br>` : '';
+    const desc = `${img}<table>${rows.map(([k, v]) => `<tr><td><b>${xmlEsc(k)}</b></td><td>${xmlEsc(v)}</td></tr>`).join('')}</table>`;
+    const title = p.note ? p.note : p.name.replace(/\.jpg$/i, '');
+    return `<Placemark><name>${xmlEsc(title)}</name><TimeStamp><when>${t.toISOString()}</when></TimeStamp><styleUrl>#foto</styleUrl><description><![CDATA[${desc.replace(/]]>/g, ']] >')}]]></description><Point><coordinates>${p.lon.toFixed(8)},${p.lat.toFixed(8)},0</coordinates></Point></Placemark>`;
+  });
+  return `<Folder><name>Fotók</name>${marks.join('\n')}</Folder>`;
+}
+
+/** Önálló KML a fotókból. */
+export function buildPhotoKml(photos, name, embed) {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+<Document>
+<name>${xmlEsc(name || 'Fotók')}</name>
+${PHOTO_STYLE}
+${photoFolderKml(photos, embed)}
+</Document>
+</kml>
+`;
+}
+
+/** Meglévő (rajz) KML-hez hozzáfűzi a fotók mappáját. */
+export function addPhotosToKml(xml, photos, embed) {
+  const i = xml.lastIndexOf('</Document>');
+  return xml.slice(0, i) + PHOTO_STYLE + '\n' + photoFolderKml(photos, embed) + '\n' + xml.slice(i);
+}
+
+// ---- egyszerű ZIP (tömörítés nélkül, „stored”) a KMZ-hez ----
+let CRC_T = null;
+function crc32(b) {
+  if (!CRC_T) { CRC_T = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; CRC_T[n] = c >>> 0; } }
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < b.length; i++) c = CRC_T[(c ^ b[i]) & 255] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+/** files: [{ name, data: Uint8Array }] → ZIP bájtok. Az első fájl legyen a doc.kml. */
+export function zipStore(files, date = new Date()) {
+  const dosT = (date.getHours() << 11) | (date.getMinutes() << 5) | (date.getSeconds() >> 1);
+  const dosD = ((date.getFullYear() - 1980) << 9) | ((date.getMonth() + 1) << 5) | date.getDate();
+  const enc = new TextEncoder();
+  const parts = [], central = [];
+  let off = 0;
+  for (const f of files) {
+    const nm = enc.encode(f.name), crc = crc32(f.data), sz = f.data.length;
+    const h = new Uint8Array(30 + nm.length), v = new DataView(h.buffer);
+    v.setUint32(0, 0x04034b50, true); v.setUint16(4, 20, true); v.setUint16(6, 0x0800, true); v.setUint16(8, 0, true);
+    v.setUint16(10, dosT, true); v.setUint16(12, dosD, true); v.setUint32(14, crc, true); v.setUint32(18, sz, true); v.setUint32(22, sz, true);
+    v.setUint16(26, nm.length, true); v.setUint16(28, 0, true); h.set(nm, 30);
+    const c = new Uint8Array(46 + nm.length), w = new DataView(c.buffer);
+    w.setUint32(0, 0x02014b50, true); w.setUint16(4, 20, true); w.setUint16(6, 20, true); w.setUint16(8, 0x0800, true); w.setUint16(10, 0, true);
+    w.setUint16(12, dosT, true); w.setUint16(14, dosD, true); w.setUint32(16, crc, true); w.setUint32(20, sz, true); w.setUint32(24, sz, true);
+    w.setUint16(28, nm.length, true); w.setUint32(42, off, true); c.set(nm, 46);
+    parts.push(h, f.data); central.push(c);
+    off += h.length + sz;
+  }
+  const cdSize = central.reduce((n, c) => n + c.length, 0);
+  const end = new Uint8Array(22), e = new DataView(end.buffer);
+  e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true);
+  e.setUint32(12, cdSize, true); e.setUint32(16, off, true);
+  const out = new Uint8Array(off + cdSize + 22);
+  let p = 0; for (const a of [...parts, ...central, end]) { out.set(a, p); p += a.length; }
+  return out;
+}
