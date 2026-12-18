@@ -1,6 +1,6 @@
 {
-  "version": "1.11.0",
-  "versionCode": 20,
+  "version": "1.12.0",
+  "versionCode": 21,
   "apk": "https://github.com/gtta-app/dwg-mobile/raw/main/download/dwg-mobile.apk",
-  "notes": "Új: a fotópontra koppintva a rajzban megnyílik a kép; a kép tömörítve (≤14 KB) a rajzba ágyazódik, így a DWG-ből bármely eszközön megnyitható; a pont AutoCAD-ben is kattintható (Térkép link)\nJavítás: a Play Protect figyelmeztetés miatt az alkalmazás nem kér többé csomagtelepítő/-törlő engedélyt; a frissítést a böngésző tölti le\nFotók KML/KMZ export (1.10)"
+  "notes": "Új: a fotó iránya – élő iránytű vagy kézi megadás; EXIF-be, a rajzba (látószög-jel) és a KMZ-be is bekerül; a rajzban utólag módosítható (koppintás arra, amerre a kép néz)\nÚj: Mentés másként → DWG + fotók (ZIP): számítógépen (AutoCAD, BricsCAD, ZWCAD) a fotók a helyükön látszanak a rajzban\nÚj: egyszerűbb pontlerakás – koppintásra a pont az ujj alá kerül, és megkérdezi, jó helyen van-e (Igen / Áthelyezem / Törlés)\nJavítás: a GPS haladási iránya nem kerül többé képirányként az EXIF-be"
 }

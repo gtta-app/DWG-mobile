@@ -51,7 +51,15 @@
 
   <div id="cmdbar" hidden>
     <div id="cmdPrompt"></div>
-    <div class="cmdrow">
+    <div id="ptAsk" hidden>
+      <div id="ptAskTxt"></div>
+      <div class="cmdrow">
+        <button id="ptYes" class="small primary">✓ Igen, jó</button>
+        <button id="ptMove" class="small">Áthelyezem</button>
+        <button id="ptDel" class="small danger">✕ Törlés</button>
+      </div>
+    </div>
+    <div class="cmdrow" id="cmdMain">
       <input id="cmdInput" type="text" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="x,y  ·  @dx,dy  ·  @táv<szög">
       <button id="cmdEnter" class="small">OK</button>
       <button id="cmdGps" class="small" hidden title="Pont a GPS pozícióra">GPS</button>

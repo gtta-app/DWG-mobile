@@ -68,6 +68,50 @@ public class MainActivity extends Activity {
     private double cn0Used = 0;
     private String satByCons = "";
 
+    // ---- iránytű: a hátlapi kamera iránya (fotó iránya), földrajzi északhoz ----
+    private android.hardware.SensorManager sm = null;
+    private android.hardware.SensorEventListener compassL = null;
+    private boolean compassWanted = false;
+    private double lastLat = 47.5, lastLon = 19.0, lastAlt = 150;
+    private long compassSent = 0;
+    private int compassAcc = 3;
+
+    private void startCompass() {
+        compassWanted = true;
+        if (compassL != null) return;
+        if (sm == null) sm = (android.hardware.SensorManager) getSystemService(SENSOR_SERVICE);
+        android.hardware.Sensor rv = sm == null ? null : sm.getDefaultSensor(android.hardware.Sensor.TYPE_ROTATION_VECTOR);
+        if (rv == null) { js("window.__native.onCompass&&window.__native.onCompass(null)"); return; }
+        final float[] R = new float[9];
+        compassL = new android.hardware.SensorEventListener() {
+            @Override public void onSensorChanged(android.hardware.SensorEvent ev) {
+                long now = System.currentTimeMillis();
+                if (now - compassSent < 150) return;
+                compassSent = now;
+                android.hardware.SensorManager.getRotationMatrixFromVector(R, ev.values);
+                // a kamera a készülék -Z tengelye irányába néz; világ: X kelet, Y (mágneses) észak, Z fel
+                double vx = -R[2], vy = -R[5], vz = -R[8];
+                double horiz = Math.hypot(vx, vy);
+                double h;
+                boolean flat = horiz < 0.34; // a kamera közel függőlegesen (le/fel) néz
+                if (flat) h = Math.toDegrees(Math.atan2(R[1], R[4])); // ilyenkor a készülék teteje
+                else h = Math.toDegrees(Math.atan2(vx, vy));
+                double decl = new android.hardware.GeomagneticField((float) lastLat, (float) lastLon, (float) lastAlt, now).getDeclination();
+                h = ((h + decl) % 360 + 360) % 360;
+                double tilt = Math.toDegrees(Math.atan2(vz, horiz));
+                js("window.__native.onCompass&&window.__native.onCompass({h:" + Math.round(h * 10) / 10.0 + ",tilt:" + Math.round(tilt)
+                        + ",flat:" + flat + ",acc:" + compassAcc + ",decl:" + Math.round(decl * 10) / 10.0 + "})");
+            }
+            @Override public void onAccuracyChanged(android.hardware.Sensor s, int a) { compassAcc = a; }
+        };
+        sm.registerListener(compassL, rv, android.hardware.SensorManager.SENSOR_DELAY_UI);
+    }
+
+    private void stopCompass() {
+        if (sm != null && compassL != null) try { sm.unregisterListener(compassL); } catch (Exception ignored) { }
+        compassL = null;
+    }
+
     private boolean hasFineLocation() {
         return checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED;
     }
@@ -126,6 +170,7 @@ public class MainActivity extends Activity {
     }
 
     private void sendFix(android.location.Location l) {
+        lastLat = l.getLatitude(); lastLon = l.getLongitude(); if (l.hasAltitude()) lastAlt = l.getAltitude();
         StringBuilder b = new StringBuilder("{");
         b.append("\"lat\":").append(l.getLatitude());
         b.append(",\"lon\":").append(l.getLongitude());
@@ -147,12 +192,14 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         if (gpsListener != null) stopNativeGps(); // akkumulátorkímélés: háttérben nem mérünk
+        stopCompass();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         if (gpsWanted && gpsListener == null && hasFineLocation()) startNativeGps();
+        if (compassWanted && compassL == null) startCompass();
     }
 
     private boolean hasLocationPermission() {
@@ -912,6 +959,12 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void compassStart() { ui.post(() -> startCompass()); }
+
+        @JavascriptInterface
+        public void compassStop() { ui.post(() -> { compassWanted = false; stopCompass(); }); }
+
+        @JavascriptInterface
         public void gpsStop() {
             ui.post(() -> { gpsWanted = false; stopNativeGps(); });
         }
@@ -941,6 +994,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         stopNativeGps();
+        stopCompass();
         if (web != null) web.destroy();
         super.onDestroy();
     }
