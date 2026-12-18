@@ -13,12 +13,13 @@ import { Basemap, SOURCES, viewCenterWgs } from './basemap.js';
 import { CRS, CRS_ORDER, detectCrs, geo, setGeo } from './crs.js';
 import { buildKml, buildPhotoKml, addPhotosToKml, zipStore } from './kml.js';
 import { createAflUi } from './aflui.js';
+import { ensureAppId } from './afl.js';
 import { wgsToEov } from './proj.js';
 import { listRecent, putRecent, getRecentBytes, delRecent, clearRecentAll, putPhoto, listPhotos, getPhoto, delPhoto } from './store.js';
 import { weatherUrl, weatherHtml } from './weather.js';
 import { KP_URL, SCALES_URL, ionoHtml } from './iono.js';
 import { GNSSNET, parseSourcetable, stationsFrom, parseMaintenance, distKm, bearing, trpcData, monitorStationsUrl, monitorIonoUrl, monitorIonoHtml, monitorStations } from './gnss.js';
-import { isJpeg, readExif, buildExif, replaceExif, photoName, stampImage } from './photo.js';
+import { isJpeg, readExif, buildExif, replaceExif, photoName, stampImage, compactJpeg, jpegSize } from './photo.js';
 import { CORRIGO, corrigoStations, corrigoNews, i95Html } from './corrigo.js';
 import { APP_VERSION, APP_VERSION_CODE, UPDATE_REPO, UPDATE_BRANCH } from './version.js';
 
@@ -1297,6 +1298,9 @@ stage.addEventListener('wheel', (e) => {
 function handleTap(x, y) {
   const [wx, wy] = R.toWorld(x, y);
   const hit = R.pick(wx, wy, 14 / R.view.s);
+  // fotópont: koppintásra megnyílik a kép
+  const ph = hit && !S.multi ? photoRefOf(hit) : null;
+  if (ph) { R.selected.clear(); updateSelection(); R.renderOverlay(); openDrawingPhoto(ph); return; }
   if (!S.multi) {
     R.selected.clear();
     if (hit) R.selected.add(hit);
@@ -2217,11 +2221,10 @@ async function makeGeoJpeg(bytes, fix, note, stamp) {
 async function logPhoto(out, name, fix, note, g) {
   if (!fix) return;
   const blob = new Blob([out], { type: 'image/jpeg' });
+  // a telefonon tárolt másolat kisebb (≤1600 px); az eredeti a Galériában marad
   let img = out;
-  if (out.length > 1.5e6) {
-    const small = await stampImage(blob, null, 2048, 0.85);
-    img = replaceExif(small, buildExif(fix, { orientation: 1, make: g.ex.make, model: g.ex.model, dateTimeOriginal: g.ex.dateTimeOriginal, description: g.desc }));
-  }
+  const small = await stampImage(blob, null, 1600, 0.78);
+  if (small.length < out.length) img = replaceExif(small, buildExif(fix, { orientation: 1, make: g.ex.make, model: g.ex.model, dateTimeOriginal: g.ex.dateTimeOriginal, description: g.desc }));
   const thumb = await stampImage(blob, null, 240, 0.7);
   const [E, N] = wgsToEov(fix.lon, fix.lat);
   await putPhoto({
@@ -2293,6 +2296,8 @@ function showPhotoSheet(bytes, mime) {
         if (canPoint && pt && pt.checked && fix) {
           S.settings.photoPoint = true;
           const [x, y] = geo.fromWgs(fix.lon, fix.lat);
+          // kis méretű kép a rajzba ágyazva (≤14 KB), így a DWG-ből bárhol megnyitható
+          const emb = S.dw.isR12 ? null : await compactJpeg(new Blob([out], { type: 'image/jpeg' })).catch(() => null);
           const dw = S.dw, prev = dw.currentLayer;
           const op = beginOp([]);
           dw.ensureLayer('FOTO', 6);
@@ -2300,6 +2305,12 @@ function showPhotoSheet(bytes, mime) {
           const e1 = dw.makePoint(x, y);
           const e2 = dw.makeText(x + defaultTextHeight() * 0.6, y + defaultTextHeight() * 0.3, defaultTextHeight(), name.replace(/\.jpg$/, '') + (note ? ' ' + note : ''), 0);
           dw.currentLayer = prev;
+          // a fotó neve az elemekhez kötve (xdata), így koppintásra megnyitható
+          if (!dw.isR12) {
+            const meta = { lat: fix.lat, lon: fix.lon, acc: fix.acc, alt: fix.alt, t: Date.now(), src: fix.src, n: note };
+            setPhotoXdata(dw, e1, name, meta, emb);
+            setPhotoXdata(dw, e2, name, meta, null);
+          }
           R.update([e1, e2]); commitOp(op, [e1, e2]); R.render();
         } else if (canPoint && pt) S.settings.photoPoint = pt.checked;
         saveSettings();
@@ -2328,6 +2339,168 @@ function showPhotoSheet(bytes, mime) {
     body.querySelector('#phList').onclick = async () => { if (!made) await ensure(); showPhotos(); };
   });
 }
+const PHOTO_APP = 'DWGMOBILE_FOTO';
+const PHOTO_RE = /DWGM_\d{8}_\d{6}/;
+/** Az elemhez tartozó fotó neve (xdata, felirat, vagy a FOTO rétegen a pont melletti felirat). */
+/** Az elem egy xdata-csoportjának eltávolítása (1001 APP … a következő 1001-ig). */
+function dropXdataApp(raw, app) {
+  const i = raw.findIndex(p => p[0] === 1001 && String(p[1]).trim() === app);
+  if (i < 0) return;
+  let j = i + 1;
+  while (j < raw.length && raw[j][0] !== 1001) j++;
+  raw.splice(i, j - i);
+}
+const mapsUrl = (lat, lon) => `https://www.google.com/maps/search/?api=1&query=${lat.toFixed(7)},${lon.toFixed(7)}`;
+
+/**
+ * Fotó adatok az elemre: AutoCAD-hivatkozás (PE_URL, Ctrl+katt → térkép), a fotó neve,
+ * helyadatai és – a pontnál – a kis méretű, beágyazott JPEG (1004 bináris darabokban).
+ */
+function setPhotoXdata(dw, e, name, meta, jpeg) {
+  if (dw.isR12) return;
+  ensureAppId(dw, PHOTO_APP); ensureAppId(dw, 'PE_URL');
+  dropXdataApp(e.raw, 'PE_URL'); dropXdataApp(e.raw, PHOTO_APP);
+  const m = {};
+  if (meta) {
+    if (Number.isFinite(meta.lat)) { m.lat = +meta.lat.toFixed(8); m.lon = +meta.lon.toFixed(8); }
+    if (Number.isFinite(meta.acc)) m.acc = +meta.acc.toFixed(2);
+    if (Number.isFinite(meta.alt)) m.alt = +meta.alt.toFixed(2);
+    if (meta.t) m.t = meta.t;
+    if (meta.src) m.src = String(meta.src).slice(0, 20);
+    if (meta.n) m.n = String(meta.n).slice(0, 80);
+  }
+  if (Number.isFinite(m.lat)) {
+    e.raw.push([1001, 'PE_URL'], [1000, mapsUrl(m.lat, m.lon)], [1002, '{'], [1000, 'Fotó helye: ' + name], [1002, '{'], [1071, '1'], [1002, '}'], [1002, '}']);
+  }
+  e.raw.push([1001, PHOTO_APP], [1000, name], [1000, JSON.stringify(m)]);
+  if (jpeg && jpeg.length) {
+    e.raw.push([1071, String(jpeg.length)]);
+    let hex = '';
+    for (let i = 0; i < jpeg.length; i++) hex += (jpeg[i] < 16 ? '0' : '') + jpeg[i].toString(16);
+    hex = hex.toUpperCase();
+    for (let i = 0; i < hex.length; i += 254) e.raw.push([1004, hex.slice(i, i + 254)]);
+  }
+}
+
+/** A rajzba ágyazott fotó (kép + helyadatok) kiolvasása név szerint. */
+function embeddedPhoto(name) {
+  let metaOnly = null;
+  for (const e of S.dw ? S.dw.entities : []) {
+    if (e.deleted) continue;
+    const r = e.raw;
+    const i = r.findIndex(p => p[0] === 1001 && String(p[1]).trim() === PHOTO_APP);
+    if (i < 0 || !r[i + 1] || String(r[i + 1][1]).trim() !== name) continue;
+    let meta = {};
+    let j = i + 2;
+    if (r[j] && r[j][0] === 1000) { try { meta = JSON.parse(r[j][1]); } catch (_) {} j++; }
+    let hex = '';
+    for (; j < r.length && r[j][0] !== 1001; j++) if (r[j][0] === 1004) hex += String(r[j][1]).trim();
+    if (!hex) { if (!metaOnly) metaOnly = { meta, ent: e }; continue; }
+    const b = new Uint8Array(hex.length >> 1);
+    for (let k = 0; k < b.length; k++) b[k] = parseInt(hex.substr(k * 2, 2), 16);
+    return { meta, jpeg: b, ent: e };
+  }
+  return metaOnly;
+}
+
+function photoRefOf(e) {
+  const r = e.raw;
+  const i = r.findIndex(p => p[0] === 1001 && String(p[1]).trim() === PHOTO_APP);
+  if (i >= 0 && r[i + 1] && r[i + 1][0] === 1000) return String(r[i + 1][1]).trim();
+  const g = e.geo; if (!g) return null;
+  if (g.type === 'TEXT' || g.type === 'MTEXT') { const m = PHOTO_RE.exec(getStr(r, 1, '')); return m ? m[0] + '.jpg' : null; }
+  if (g.type === 'POINT' && /^foto$/i.test(g.layer)) {
+    const px = parseFloat(getStr(r, 10, '0')), py = parseFloat(getStr(r, 20, '0'));
+    let best = null, bd = Infinity;
+    for (const t of S.dw.entities) {
+      if (t.deleted || !t.geo || t.geo.type !== 'TEXT' || t.geo.layer !== g.layer) continue;
+      const m = PHOTO_RE.exec(getStr(t.raw, 1, '')); if (!m) continue;
+      const d = Math.hypot(parseFloat(getStr(t.raw, 10, '0')) - px, parseFloat(getStr(t.raw, 20, '0')) - py);
+      const th = parseFloat(getStr(t.raw, 40, '1')) || 1; // a felirat a pont mellé, kb. 0,7 betűmagasságnyira kerül
+      if (d < th * 4 && d < bd) { bd = d; best = m[0] + '.jpg'; }
+    }
+    if (best) return best;
+  }
+  return null;
+}
+
+async function openDrawingPhoto(name) {
+  let rec = null;
+  try { rec = await getPhoto(name); } catch (_) {}
+  const emb = embeddedPhoto(name);
+  let fromDrawing = false;
+  if ((!rec || !rec.img) && emb && emb.jpeg) {
+    const m = emb.meta || {};
+    rec = { img: new Blob([emb.jpeg], { type: 'image/jpeg' }), lat: m.lat, lon: m.lon, acc: m.acc, alt: m.alt, time: m.t, src: m.src, note: m.n || '' };
+    fromDrawing = true;
+  }
+  if (!rec || !rec.img) {
+    const m = emb && emb.meta;
+    modal('Fotó', `<p>A <b>${esc(name)}</b> fotó nincs meg ezen a ${native ? 'telefonon' : 'böngészőben'}, és a rajzba sincs beágyazva.</p><p class="muted">A fotó a készítő eszközön, a Galériában (Képek / DWG Mobile) található. Az 1.11.0 óta készült fotók kis méretben a rajzba is bekerülnek, így bárhol megnyithatók.</p>`,
+      m && Number.isFinite(m.lat) ? [{ label: 'Térképen', value: 'map' }, { label: 'OK', value: 1 }] : [{ label: 'OK', value: 1 }])
+      .then(v => { if (v === 'map') openUrl(mapsUrl(m.lat, m.lon)); });
+    return;
+  }
+  const hasLoc = Number.isFinite(rec.lat) && Number.isFinite(rec.lon);
+  const url = URL.createObjectURL(rec.img);
+  const t = rec.time ? new Date(rec.time) : null;
+  const eov = hasLoc ? (rec.eov || wgsToEov(rec.lon, rec.lat)) : null;
+  const canEmbed = !fromDrawing && !(emb && emb.jpeg) && S.dw && !S.dw.isR12;
+  let dims = '';
+  if (fromDrawing) { const d = jpegSize(emb.jpeg); dims = `rajzba ágyazott kép${d ? `, ${d[0]}×${d[1]}` : ''}, ${(emb.jpeg.length / 1024).toFixed(1)} KB`; }
+  openSheet('Fotó – ' + (rec.note || name.replace(/\.jpg$/i, '')), `
+    <img id="dpImg" src="${url}" style="width:100%;max-height:52vh;object-fit:contain;border-radius:8px;background:#000;cursor:zoom-in">
+    <div class="kv" style="margin-top:8px">
+      ${t ? `<div>Idő</div><div>${esc(t.toLocaleString('hu-HU'))}</div>` : ''}
+      ${eov ? `<div>EOV</div><div>Y ${eov[0].toFixed(2)} · X ${eov[1].toFixed(2)}</div>` : ''}
+      ${hasLoc ? `<div>WGS84</div><div><a href="#" id="dpMapLink">${rec.lat.toFixed(7)}, ${rec.lon.toFixed(7)}</a></div>` : ''}
+      ${Number.isFinite(rec.acc) ? `<div>Pontosság</div><div>±${rec.acc < 10 ? rec.acc.toFixed(1) : Math.round(rec.acc)} m (${esc(rec.src || 'GPS')})</div>` : ''}
+      ${rec.note ? `<div>Megjegyzés</div><div>${esc(rec.note)}</div>` : ''}
+      <div>Fájl</div><div>${esc(name)}${dims ? `<br><span class="muted">${esc(dims)}</span>` : ''}</div>
+    </div>
+    <div class="btnrow">
+      <button class="primary" id="dpFull">Teljes képernyő</button>
+      ${hasLoc ? '<button id="dpMap" data-icon="nav">Térképen</button><button id="dpNav">Navigáció ide</button>' : ''}
+      <button id="dpShare">Megosztás</button>
+      ${canEmbed ? '<button id="dpEmbed">Beágyazás a rajzba</button>' : ''}
+    </div>`, (body) => {
+    const full = () => {
+      const ov = document.createElement('div');
+      ov.id = 'photoFull';
+      ov.style.cssText = 'position:fixed;inset:0;background:#000;z-index:9999;display:flex;align-items:center;justify-content:center;touch-action:pinch-zoom';
+      ov.innerHTML = `<img src="${url}" style="max-width:100%;max-height:100%;object-fit:contain"><button class="ib" style="position:absolute;top:12px;right:12px;background:rgba(0,0,0,.6)">${icon('close')}</button>`;
+      ov.onclick = () => ov.remove();
+      document.body.appendChild(ov);
+    };
+    const showMap = (ev) => { if (ev) ev.preventDefault(); openUrl(mapsUrl(rec.lat, rec.lon)); };
+    body.querySelector('#dpImg').onclick = full;
+    body.querySelector('#dpFull').onclick = full;
+    body.querySelector('#dpShare').onclick = async () => shareBytes(new Uint8Array(await rec.img.arrayBuffer()), name, 'image/jpeg', 'send');
+    if (hasLoc) {
+      body.querySelector('#dpMapLink').onclick = showMap;
+      body.querySelector('#dpMap').onclick = showMap;
+      body.querySelector('#dpNav').onclick = () => openUrl(`https://www.google.com/maps/dir/?api=1&destination=${rec.lat.toFixed(7)},${rec.lon.toFixed(7)}&travelmode=${S.settings.navMode || 'driving'}`);
+    }
+    const eb = body.querySelector('#dpEmbed');
+    if (eb) eb.onclick = async () => {
+      // régebbi fotópont: a kép utólagos beágyazása a pontba (a feliratba csak a hivatkozás kerül)
+      const ents = S.dw.entities.filter(e => !e.deleted && photoRefOf(e) === name);
+      const pt = ents.find(e => e.geo && e.geo.type === 'POINT') || ents[0];
+      if (!pt) return toast('Nincs ilyen fotópont a rajzban');
+      busy('Kép tömörítése…'); await nextFrame();
+      const jpeg = await compactJpeg(rec.img).catch(() => null);
+      busy(null);
+      if (!jpeg) return toast('A kép nem tömöríthető elég kicsire');
+      const op = beginOp(ents, { label: 'fotó beágyazása' });
+      const meta = { lat: rec.lat, lon: rec.lon, acc: rec.acc, alt: rec.alt, t: rec.time, src: rec.src, n: rec.note };
+      for (const e of ents) setPhotoXdata(S.dw, e, name, meta, e === pt ? jpeg : null);
+      refreshEnts(ents); commitOp(op);
+      eb.remove();
+      toast(`Kép beágyazva (${(jpeg.length / 1024).toFixed(1)} KB) – mentsd a rajzot`, 2500);
+    };
+  });
+}
+
 const KMZ_MIME = 'application/vnd.google-earth.kmz';
 const KML_MIME = 'application/vnd.google-earth.kml+xml';
 /** KMZ: doc.kml + files/*.jpg */
@@ -2920,7 +3093,7 @@ async function checkUpdate(silent) {
     const newer = (info.versionCode && cur.code) ? info.versionCode > cur.code : cmpVer(info.version, cur.name) > 0;
     if (!newer) { if (!silent) toast(`A legfrissebb verziót használod (${cur.name}).`); return; }
     const apk = info.apk || `https://github.com/${UPDATE_REPO}/raw/${UPDATE_BRANCH}/download/dwg-mobile.apk`;
-    const go = await modal('Új verzió érhető el', `<p>Telepített: <b>${esc(cur.name)}</b><br>Elérhető: <b>${esc(info.version)}</b></p>${info.notes ? `<p class="muted">${esc(info.notes).replace(/\n/g, '<br>')}</p>` : ''}<p class="muted">A frissítés a meglévő alkalmazást írja felül, a rajzaid és beállításaid megmaradnak.</p>`,
+    const go = await modal('Új verzió érhető el', `<p>Telepített: <b>${esc(cur.name)}</b><br>Elérhető: <b>${esc(info.version)}</b></p>${info.notes ? `<p class="muted">${esc(info.notes).replace(/\n/g, '<br>')}</p>` : ''}<p class="muted">A frissítést a böngésző tölti le; a meglévő alkalmazást írja felül, a rajzaid és beállításaid megmaradnak.</p>`,
       [{ label: 'Később', value: null }, { label: 'Frissítés', value: 'dl', primary: true }]);
     if (go === 'dl') installUpdate(apk);
   } catch (e) {
@@ -2929,32 +3102,13 @@ async function checkUpdate(silent) {
   }
 }
 
-function installUpdate(apk) {
-  if (!(native && native.installUpdate)) { openUrl(apk); return; }
-  S.updateApk = apk;
-  busy('Frissítés letöltése…');
-  native.installUpdate(apk);
+/** Frissítés: az új telepítőt a böngésző tölti le (az app maga nem telepít más csomagot – ez a Play Protect miatt fontos). */
+async function installUpdate(apk) {
+  await modal('Frissítés letöltése', `<p>A böngésző most letölti az új verziót (<b>dwg-mobile.apk</b>).</p>
+    <ol style="padding-left:20px;margin:6px 0"><li>Várd meg, amíg a letöltés befejeződik.</li><li>Koppints a letöltött fájlra (értesítés vagy Letöltések).</li><li>Válaszd a <b>Frissítés</b> / <b>Telepítés</b> lehetőséget.</li></ol>
+    <p class="muted">A rajzaid és beállításaid megmaradnak. Ha a böngésző először engedélyt kér az ismeretlen alkalmazások telepítéséhez, azt a böngészőnek kell megadni, nem a DWG Mobile-nak.</p>`, [{ label: 'Letöltés indítása', value: 1, primary: true }]);
+  openUrl(apk);
 }
-window.__native.onUpdateProgress = (m) => {
-  busy(m === 'engedély' ? 'Engedélyezd: „Engedélyezés ebből a forrásból”, majd lépj vissza' : 'Frissítés letöltése… ' + m);
-};
-window.__native.onUpdateDone = async (ok, msg) => {
-  busy(null);
-  if (ok) return; // az Android telepítő átvette: „Frissíted az alkalmazást?” → Frissítés
-  const r = await modal('Frissítés', `<p>${esc(msg || 'A frissítés nem sikerült.')}</p>`, [{ label: 'Bezár', value: null }, { label: 'Letöltés böngészővel', value: 'web' }]);
-  if (r === 'web' && S.updateApk) openUrl(S.updateApk);
-};
-// A legelső kiadás („CAD Néző”) más csomagnéven futott, így külön alkalmazásként maradt a telefonon.
-function checkLegacyApp() {
-  try {
-    if (!(native && native.legacyInstalled && native.legacyInstalled())) return;
-    if (S.settings.legacyAsked) return;
-    S.settings.legacyAsked = true; saveSettings();
-    modal('Régi verzió', '<p>A telefonon még rajta van a régi <b>CAD Néző</b> alkalmazás. Ez a DWG Mobile korábbi neve, már nem kap frissítést.</p><p>Eltávolítod? A DWG Mobile-t ez nem érinti.</p>',
-      [{ label: 'Nem', value: null }, { label: 'Eltávolítás', value: 'rm', primary: true }]).then(v => { if (v === 'rm') native.uninstallLegacy(); });
-  } catch (_) {}
-}
-setTimeout(checkLegacyApp, 1500);
 
 // ---------------- webes változat (PWA): offline gyorsítótár és frissítés ----------------
 let swReg = null;
