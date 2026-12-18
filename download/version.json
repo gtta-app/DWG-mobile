@@ -1,6 +1,6 @@
 {
-  "version": "1.9.0",
-  "versionCode": 18,
+  "version": "1.10.0",
+  "versionCode": 19,
   "apk": "https://github.com/gtta-app/dwg-mobile/raw/main/download/dwg-mobile.apk",
-  "notes": "Új: Fotó helyadattal (Menü → Fotó helyadattal): a kép EXIF adataiba kerül a készítés helye (GPS), igény szerint a dátum, EOV és WGS84 koordináta, pontosság és megjegyzés a képre is ráíródik; mentés a Galériába (Képek / DWG Mobile), megosztás, fotópont a rajzba a FOTO rétegre\nDWG mentési hiba javítása (1.8.1)"
+  "notes": "Új: fotók KML/KMZ exportja (Menü → Fotók listája / KML-KMZ export): a KMZ a képeket is tartalmazza, a Google Earth-ben a fotópontra koppintva látszik a kép, idő, koordináta, megjegyzés; csak KML is választható\nÚj: a rajz KML exportjába a rajz területén készült fotók is bekerülhetnek (KMZ)\nFotó helyadattal (1.9)"
 }

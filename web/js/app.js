@@ -11,10 +11,10 @@ import { polygonArea, polylineLength } from './geom.js';
 import { applyIcons, icon } from './icons.js';
 import { Basemap, SOURCES, viewCenterWgs } from './basemap.js';
 import { CRS, CRS_ORDER, detectCrs, geo, setGeo } from './crs.js';
-import { buildKml } from './kml.js';
+import { buildKml, buildPhotoKml, addPhotosToKml, zipStore } from './kml.js';
 import { createAflUi } from './aflui.js';
 import { wgsToEov } from './proj.js';
-import { listRecent, putRecent, getRecentBytes, delRecent, clearRecentAll } from './store.js';
+import { listRecent, putRecent, getRecentBytes, delRecent, clearRecentAll, putPhoto, listPhotos, getPhoto, delPhoto } from './store.js';
 import { weatherUrl, weatherHtml } from './weather.js';
 import { KP_URL, SCALES_URL, ionoHtml } from './iono.js';
 import { GNSSNET, parseSourcetable, stationsFrom, parseMaintenance, distKm, bearing, trpcData, monitorStationsUrl, monitorIonoUrl, monitorIonoHtml, monitorStations } from './gnss.js';
@@ -2210,7 +2210,25 @@ async function makeGeoJpeg(bytes, fix, note, stamp) {
   }
   if (note) desc = desc ? desc + ' | ' + note : note;
   const app1 = buildExif(fix, { orientation, make: ex.make, model: ex.model, dateTimeOriginal: ex.dateTimeOriginal, description: desc });
-  return replaceExif(jpeg, app1);
+  return { out: replaceExif(jpeg, app1), desc, ex };
+}
+
+/** A fotó bejegyzése a fotónaplóba (KML/KMZ exporthoz): 2048 px-es másolat + bélyegkép. */
+async function logPhoto(out, name, fix, note, g) {
+  if (!fix) return;
+  const blob = new Blob([out], { type: 'image/jpeg' });
+  let img = out;
+  if (out.length > 1.5e6) {
+    const small = await stampImage(blob, null, 2048, 0.85);
+    img = replaceExif(small, buildExif(fix, { orientation: 1, make: g.ex.make, model: g.ex.model, dateTimeOriginal: g.ex.dateTimeOriginal, description: g.desc }));
+  }
+  const thumb = await stampImage(blob, null, 240, 0.7);
+  const [E, N] = wgsToEov(fix.lon, fix.lat);
+  await putPhoto({
+    id: name, name, time: Date.now(), lat: fix.lat, lon: fix.lon, alt: Number.isFinite(fix.alt) ? fix.alt : null, acc: fix.acc, src: fix.src || 'GPS',
+    note: note || '', drawing: S.dw && S.file ? S.file.name : '', eov: [E, N],
+    img: new Blob([img], { type: 'image/jpeg' }), thumb: new Blob([thumb], { type: 'image/jpeg' }),
+  });
 }
 
 function showPhotoSheet(bytes, mime) {
@@ -2230,6 +2248,7 @@ function showPhotoSheet(bytes, mime) {
       <button class="primary" id="phSave" data-icon="save">${native ? 'Mentés a Galériába' : 'Mentés'}</button>
       <button id="phShare">Megosztás</button>
       <button id="phNew" data-icon="camera">Új fotó</button>
+      <button id="phList" data-icon="route">Fotók / KML</button>
     </div>
     <p class="muted" style="font-size:12px">A hely a kép adatai (EXIF GPS) közé kerül, így a Galéria, a Google Fotók, a Google Earth és a térképes programok a helyén mutatják. ${native ? 'A képek a Képek / DWG Mobile mappába kerülnek.' : ''}</p>`, (body) => {
     const loc = body.querySelector('#phLoc');
@@ -2265,8 +2284,10 @@ function showPhotoSheet(bytes, mime) {
       S.settings.photoStamp = stamp;
       busy('Kép készítése…'); await nextFrame();
       try {
-        const out = await makeGeoJpeg(bytes, fix, note, stamp);
+        const g = await makeGeoJpeg(bytes, fix, note, stamp);
+        const out = g.out;
         const name = photoName(new Date());
+        try { await logPhoto(out, name, fix, note, g); } catch (e) { console.warn('fotónapló', e); }
         // fotópont a rajzba
         const pt = body.querySelector('#phPoint');
         if (canPoint && pt && pt.checked && fix) {
@@ -2304,8 +2325,97 @@ function showPhotoSheet(bytes, mime) {
       shareBytes(r.out, r.name, 'image/jpeg', 'send');
     };
     body.querySelector('#phNew').onclick = () => { URL.revokeObjectURL(url); takeGeoPhoto(); };
+    body.querySelector('#phList').onclick = async () => { if (!made) await ensure(); showPhotos(); };
   });
 }
+const KMZ_MIME = 'application/vnd.google-earth.kmz';
+const KML_MIME = 'application/vnd.google-earth.kml+xml';
+/** KMZ: doc.kml + files/*.jpg */
+async function makeKmz(xml, photos) {
+  const files = [{ name: 'doc.kml', data: new TextEncoder().encode(xml) }];
+  for (const p of photos) {
+    const r = await getPhoto(p.id);
+    if (r && r.img) files.push({ name: 'files/' + p.name, data: new Uint8Array(await r.img.arrayBuffer()) });
+  }
+  return zipStore(files);
+}
+/** A rajz területére (±500 m) eső, vagy ehhez a rajzhoz készült fotók. */
+async function photosForDrawing() {
+  const all = await listPhotos();
+  if (!S.dw) return [];
+  const ext = S.dw.extents(true);
+  return all.filter(p => {
+    if (S.file && p.drawing === S.file.name) return true;
+    if (!ext) return false;
+    const [x, y] = geo.fromWgs(p.lon, p.lat);
+    const m = 500 * (Math.abs(geo.fromWgs(p.lon + 1e-4, p.lat)[0] - x) / (1e-4 * 111320 * Math.cos(p.lat * Math.PI / 180)) || 1);
+    return x >= ext[0] - m && x <= ext[2] + m && y >= ext[1] - m && y <= ext[3] + m;
+  });
+}
+
+async function showPhotos() {
+  const items = await listPhotos();
+  const urls = [];
+  const thumbUrl = (p) => { if (!p.thumb) return ''; const u = URL.createObjectURL(p.thumb); urls.push(u); return u; };
+  const sel = new Set(items.map(p => p.id));
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  openSheet('Fotók – KML / KMZ export', items.length ? `
+    <div class="btnrow" style="margin-top:0">
+      <button class="small" id="pfAll">Mind</button><button class="small" id="pfNone">Egyik sem</button>
+      <button class="small" id="pfToday">Mai</button>${S.dw ? '<button class="small" id="pfDw">Ennek a rajznak</button>' : ''}
+    </div>
+    <div id="pfList" style="max-height:42vh;overflow-y:auto;border-top:1px solid var(--line)">
+      ${items.map(p => `<label class="layer pf-item" data-id="${esc(p.id)}"><input type="checkbox" data-id="${esc(p.id)}" checked>
+        <img src="${thumbUrl(p)}" alt="" style="width:56px;height:56px;object-fit:cover;border-radius:6px;flex:0 0 auto">
+        <span class="nm">${esc(p.note || p.name.replace(/\.jpg$/i, ''))}<small>${esc(new Date(p.time).toLocaleString('hu-HU'))} · ±${p.acc < 10 ? p.acc.toFixed(1) : Math.round(p.acc)} m${p.drawing ? ' · ' + esc(p.drawing) : ''}</small></span></label>`).join('')}
+    </div>
+    <div class="muted" id="pfInfo"></div>
+    <div class="row"><label>Fájlnév</label><input id="pfName" value="Fotok_${new Date().toISOString().slice(0, 10)}"></div>
+    <div class="btnrow">
+      <button class="primary" id="pfOpen" data-icon="globe">Megnyitás (Google Earth)</button>
+      <button id="pfShare">Megosztás (KMZ)</button>
+      <button id="pfSave" data-icon="save">Mentés KMZ-be</button>
+      <button id="pfKml">Csak KML (képek nélkül)</button>
+    </div>
+    <div class="btnrow"><button class="small danger" id="pfDel">Kijelöltek törlése a listából</button></div>
+    <p class="muted" style="font-size:12px">A <b>KMZ</b> a képeket is tartalmazza: a Google Earth-ben a fotópontra koppintva megjelenik a kép, az idő, a koordináták és a megjegyzés. A <b>KML</b> csak a pontokat és adatokat tartalmazza (kisebb, a Google My Maps is beolvassa). A lista a telefonon tárolódik; a teljes felbontású képek a Galériában vannak.</p>`
+    : '<p class="muted">Még nincs helyadattal készült fotó. Menü → Fotó helyadattal.</p>', (body) => {
+    if (!items.length) return;
+    const info = () => { body.querySelector('#pfInfo').textContent = `${sel.size} / ${items.length} fotó kiválasztva`; };
+    const sync = () => { body.querySelectorAll('#pfList input[data-id]').forEach(c => { c.checked = sel.has(c.dataset.id); }); info(); };
+    body.querySelector('#pfList').addEventListener('change', (e) => { const c = e.target.closest('input[data-id]'); if (!c) return; if (c.checked) sel.add(c.dataset.id); else sel.delete(c.dataset.id); info(); });
+    body.querySelector('#pfAll').onclick = () => { items.forEach(p => sel.add(p.id)); sync(); };
+    body.querySelector('#pfNone').onclick = () => { sel.clear(); sync(); };
+    body.querySelector('#pfToday').onclick = () => { sel.clear(); items.forEach(p => { if (p.time >= today.getTime()) sel.add(p.id); }); sync(); };
+    const dwb = body.querySelector('#pfDw');
+    if (dwb) dwb.onclick = async () => { const ids = new Set((await photosForDrawing()).map(p => p.id)); sel.clear(); items.forEach(p => { if (ids.has(p.id)) sel.add(p.id); }); sync(); };
+    info();
+    const chosen = () => items.filter(p => sel.has(p.id)).sort((a, b) => a.time - b.time);
+    const fname = () => (body.querySelector('#pfName').value.trim() || 'Fotok').replace(/[\\/:*?"<>|]/g, '_');
+    const kmz = async () => {
+      const ph = chosen(); if (!ph.length) { toast('Válassz ki legalább egy fotót.'); return null; }
+      busy('KMZ készítése…'); await nextFrame();
+      try { const b = await makeKmz(buildPhotoKml(ph, fname(), true), ph); return { bytes: b, name: fname() + '.kmz', n: ph.length }; }
+      finally { busy(null); }
+    };
+    body.querySelector('#pfOpen').onclick = async () => { const k = await kmz(); if (k) shareBytes(k.bytes, k.name, KMZ_MIME, 'view'); };
+    body.querySelector('#pfShare').onclick = async () => { const k = await kmz(); if (k) shareBytes(k.bytes, k.name, KMZ_MIME, 'send'); };
+    body.querySelector('#pfSave').onclick = async () => { const k = await kmz(); if (k) { S.pendingSave = null; deliver(k.bytes, k.name, KMZ_MIME, 'export'); } };
+    body.querySelector('#pfKml').onclick = () => {
+      const ph = chosen(); if (!ph.length) { toast('Válassz ki legalább egy fotót.'); return; }
+      S.pendingSave = null;
+      deliver(new TextEncoder().encode(buildPhotoKml(ph, fname(), false)), fname() + '.kml', KML_MIME, 'export');
+    };
+    body.querySelector('#pfDel').onclick = async () => {
+      const ph = chosen(); if (!ph.length) return;
+      if (!(await confirmBox('Fotók törlése', `${ph.length} fotó törlése a listából? (A Galériába mentett képek megmaradnak.)`, 'Törlés'))) return;
+      for (const p of ph) await delPhoto(p.id);
+      urls.forEach(u => URL.revokeObjectURL(u));
+      showPhotos();
+    };
+  });
+}
+
 window.__native.onPhotoSaved = (ok, msg) => {
   busy(null);
   if (ok) toast('Mentve: ' + msg, 3500);
@@ -2640,6 +2750,7 @@ function showKmlExport() {
     ${hasSel ? `<label class="layer"><input type="checkbox" id="kmlOnlySel"> <span class="nm">Csak a kijelölt elemek (${R.selected.size} db)</span></label>` : ''}
     <label class="layer"><input type="checkbox" id="kmlBlocks" checked> <span class="nm">Blokkok pontként (attribútumokkal)</span></label>
     <label class="layer"><input type="checkbox" id="kmlTexts"> <span class="nm">Szövegek pontként</span></label>
+    <label class="layer" id="kmlPhotosRow" hidden><input type="checkbox" id="kmlPhotos" checked> <span class="nm" id="kmlPhotosTxt">Fotók is</span></label>
     <div class="row"><label>Fájlnév</label><input id="kmlName" value="${esc(base)}"></div>
     <div class="muted" id="kmlInfo"></div>
     <div class="btnrow">
@@ -2670,6 +2781,13 @@ function showKmlExport() {
     body.querySelector('#kmlNone').onclick = () => { for (const n of visibleNames()) sel.delete(n); draw(); };
     body.querySelector('#kmlVisible').onclick = () => { sel.clear(); for (const n of names) if (dw.layerVisible(n)) sel.add(n); draw(); };
     draw();
+    let dwPhotos = [];
+    photosForDrawing().then((ph) => {
+      dwPhotos = ph;
+      if (!ph.length) return;
+      body.querySelector('#kmlPhotosRow').hidden = false;
+      body.querySelector('#kmlPhotosTxt').innerHTML = `Fotók is (${ph.length} db a rajz területén) – KMZ, képekkel<small>a Google Earth-ben a fotópontra koppintva látszik a kép</small>`;
+    });
     const make = () => {
       const onlySel = body.querySelector('#kmlOnlySel');
       const useSel = onlySel && onlySel.checked;
@@ -2683,13 +2801,21 @@ function showKmlExport() {
         texts: body.querySelector('#kmlTexts').checked,
         name,
       });
-      if (!r.count) { toast('A kiválasztásban nincs exportálható elem.'); return null; }
-      return { bytes: new TextEncoder().encode(r.xml), name: name + '.kml', count: r.count };
+      const withPh = dwPhotos.length && body.querySelector('#kmlPhotos').checked;
+      if (!r.count && !withPh) { toast('A kiválasztásban nincs exportálható elem.'); return null; }
+      return { xml: r.xml, name, count: r.count, photos: withPh ? dwPhotos.slice().sort((a, b) => a.time - b.time) : null };
     };
-    const MIME = 'application/vnd.google-earth.kml+xml';
-    body.querySelector('#kmlOpen').onclick = () => { const k = make(); if (k) { toast(`${k.count} elem exportálva`); shareBytes(k.bytes, k.name, MIME, 'view'); } };
-    body.querySelector('#kmlShare').onclick = () => { const k = make(); if (k) shareBytes(k.bytes, k.name, MIME, 'send'); };
-    body.querySelector('#kmlSave').onclick = () => { const k = make(); if (k) { S.pendingSave = null; deliver(k.bytes, k.name, MIME, 'export'); } };
+    // fotókkal KMZ (képekkel együtt), különben sima KML
+    const pack = async (k) => {
+      if (!k.photos) return { bytes: new TextEncoder().encode(k.xml), name: k.name + '.kml', mime: MIME };
+      busy('KMZ készítése…'); await nextFrame();
+      try { return { bytes: await makeKmz(addPhotosToKml(k.xml, k.photos, true), k.photos), name: k.name + '.kmz', mime: KMZ_MIME }; }
+      finally { busy(null); }
+    };
+    const MIME = KML_MIME;
+    body.querySelector('#kmlOpen').onclick = async () => { const k = make(); if (k) { toast(`${k.count} elem${k.photos ? ` + ${k.photos.length} fotó` : ''} exportálva`); const f = await pack(k); shareBytes(f.bytes, f.name, f.mime, 'view'); } };
+    body.querySelector('#kmlShare').onclick = async () => { const k = make(); if (k) { const f = await pack(k); shareBytes(f.bytes, f.name, f.mime, 'send'); } };
+    body.querySelector('#kmlSave').onclick = async () => { const k = make(); if (k) { const f = await pack(k); S.pendingSave = null; deliver(f.bytes, f.name, f.mime, 'export'); } };
     body.querySelector('#kmlMyMaps').onclick = () => openUrl('https://www.google.com/maps/d/');
   });
 }
@@ -2892,6 +3018,7 @@ $('#drawer').addEventListener('click', async (e) => {
     case 'gps': gpsToggle(); break;
     case 'gpsavg': showGpsAvg(); break;
     case 'photo-geo': takeGeoPhoto(); break;
+    case 'photo-list': showPhotos(); break;
     case 'update': checkUpdate(false); break;
   }
 });
