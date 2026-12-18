@@ -201,16 +201,19 @@ export class Renderer {
     }
     // pontok
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.lineWidth = 1;
+    ctx.lineWidth = 1.4;
     for (const c of visCells) {
       for (const { p, el } of c.points) {
         if (!dw.layerVisible(el) || !dw.layerVisible(p.lay)) continue;
         const [sx, sy] = this.toScreen(p.x, p.y);
-        if (sx < -5 || sy < -5 || sx > this.W + 5 || sy > this.H + 5) continue;
-        ctx.strokeStyle = this.colorOf(p.col, p.lay);
+        if (sx < -10 || sy < -10 || sx > this.W + 10 || sy > this.H + 10) continue;
+        // jól látható pontjel: kör + kereszt (mint a CAD-ben a PDMODE 34) és középpont
+        ctx.strokeStyle = ctx.fillStyle = this.colorOf(p.col, p.lay);
         ctx.beginPath();
-        ctx.moveTo(sx - 3, sy); ctx.lineTo(sx + 3, sy); ctx.moveTo(sx, sy - 3); ctx.lineTo(sx, sy + 3);
+        ctx.arc(sx, sy, 5, 0, Math.PI * 2);
+        ctx.moveTo(sx - 8, sy); ctx.lineTo(sx + 8, sy); ctx.moveTo(sx, sy - 8); ctx.lineTo(sx, sy + 8);
         ctx.stroke();
+        ctx.fillRect(sx - 1.5, sy - 1.5, 3, 3);
       }
     }
     // szövegek
@@ -337,7 +340,8 @@ export class Renderer {
       }
       case K_POINT: {
         const [x, y] = this.toScreen(p.x, p.y);
-        ctx.moveTo(x - 5, y); ctx.lineTo(x + 5, y); ctx.moveTo(x, y - 5); ctx.lineTo(x, y + 5);
+        ctx.moveTo(x + 7, y); ctx.arc(x, y, 7, 0, Math.PI * 2);
+        ctx.moveTo(x - 10, y); ctx.lineTo(x + 10, y); ctx.moveTo(x, y - 10); ctx.lineTo(x, y + 10);
         break;
       }
     }
