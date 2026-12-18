@@ -36,6 +36,8 @@ public class MainActivity extends Activity {
     private static final int REQ_OPEN = 1;
     private static final int REQ_SAVE = 2;
     private static final int REQ_INSTALL_PERM = 3;
+    private static final int REQ_PHOTO = 5;
+    private java.io.File pendingPhoto = null;
     private static final String LEGACY_PACKAGE = "hu.cadnezo.app";
     private java.io.File pendingInstall = null;
 
@@ -706,6 +708,19 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_PHOTO) {
+            java.io.File f = pendingPhoto;
+            pendingPhoto = null;
+            if (resultCode == RESULT_OK && f != null && f.length() > 0) {
+                String token = "p" + (++tokenCounter);
+                fileTokens.put(token, Uri.fromFile(f));
+                js("window.__native.onPhoto&&window.__native.onPhoto(" + q(token) + "," + q(f.getName()) + ")");
+            } else {
+                if (f != null) f.delete();
+                js("window.__native.onPhoto&&window.__native.onPhoto(null,'')");
+            }
+            return;
+        }
         if (requestCode == REQ_INSTALL_PERM) {
             java.io.File f = pendingInstall;
             pendingInstall = null;
@@ -951,6 +966,70 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 return "{}";
             }
+        }
+
+        /** Kamera indítása; a kész kép a window.__native.onPhoto(token, név) hívással érkezik. */
+        @JavascriptInterface
+        public void takePhoto() {
+            ui.post(() -> {
+                try {
+                    java.io.File dir = new java.io.File(getCacheDir(), "photo");
+                    if (!dir.exists() && !dir.mkdirs()) throw new IOException("Nem hozható létre: " + dir);
+                    // régi, ott maradt képek törlése
+                    java.io.File[] old = dir.listFiles();
+                    if (old != null) for (java.io.File o : old) if (System.currentTimeMillis() - o.lastModified() > 3600_000L) o.delete();
+                    java.io.File f = new java.io.File(dir, "IMG_" + System.currentTimeMillis() + ".jpg");
+                    if (!f.createNewFile() && !f.exists()) throw new IOException("Nem hozható létre: " + f);
+                    Uri out = ShareProvider.photoUriFor(f);
+                    Intent i = new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
+                    i.putExtra(android.provider.MediaStore.EXTRA_OUTPUT, out);
+                    i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    i.setClipData(android.content.ClipData.newRawUri("photo", out));
+                    pendingPhoto = f;
+                    startActivityForResult(i, REQ_PHOTO);
+                } catch (android.content.ActivityNotFoundException e) {
+                    pendingPhoto = null;
+                    js("window.__native.onPhoto&&window.__native.onPhoto(null," + q("Nem található kameraalkalmazás.") + ")");
+                } catch (Exception e) {
+                    pendingPhoto = null;
+                    js("window.__native.onPhoto&&window.__native.onPhoto(null," + q(String.valueOf(e.getMessage())) + ")");
+                }
+            });
+        }
+
+        /** Az előzőleg saveChunk-kal átadott JPEG mentése a Galériába (Képek/DWG Mobile). */
+        @JavascriptInterface
+        public void savePhotoCommit(String name) {
+            final byte[] bytes = saveBuffer == null ? new byte[0] : saveBuffer.toByteArray();
+            saveBuffer = null;
+            if (android.os.Build.VERSION.SDK_INT < 29) {
+                // Android 9 és régebbi: a rendszer mentési ablaka
+                pendingSaveExport = true;
+                ui.post(() -> launchCreate(bytes, name, "image/jpeg"));
+                return;
+            }
+            new Thread(() -> {
+                try {
+                    android.content.ContentValues v = new android.content.ContentValues();
+                    v.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, name);
+                    v.put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+                    v.put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, android.os.Environment.DIRECTORY_PICTURES + "/DWG Mobile");
+                    v.put(android.provider.MediaStore.Images.Media.IS_PENDING, 1);
+                    ContentResolver cr = getContentResolver();
+                    Uri uri = cr.insert(android.provider.MediaStore.Images.Media.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY), v);
+                    if (uri == null) throw new IOException("A Galériába nem menthető");
+                    try (OutputStream o = cr.openOutputStream(uri)) {
+                        if (o == null) throw new IOException("A Galériába nem menthető");
+                        o.write(bytes);
+                    }
+                    v.clear();
+                    v.put(android.provider.MediaStore.Images.Media.IS_PENDING, 0);
+                    cr.update(uri, v, null, null);
+                    js("window.__native.onPhotoSaved&&window.__native.onPhotoSaved(true," + q("Képek / DWG Mobile / " + name) + ")");
+                } catch (Exception e) {
+                    js("window.__native.onPhotoSaved&&window.__native.onPhotoSaved(false," + q(String.valueOf(e.getMessage())) + ")");
+                }
+            }).start();
         }
 
         @JavascriptInterface

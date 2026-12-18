@@ -19,10 +19,20 @@ public class ShareProvider extends ContentProvider {
         return Uri.parse("content://" + AUTHORITY + "/" + Uri.encode(f.getName()));
     }
 
+    /** A kameraalkalmazás ide írja a fényképet (írható URI). */
+    public static Uri photoUriFor(File f) {
+        return Uri.parse("content://" + AUTHORITY + "/photo/" + Uri.encode(f.getName()));
+    }
+
+    private boolean isPhoto(Uri uri) {
+        java.util.List<String> seg = uri.getPathSegments();
+        return seg.size() == 2 && "photo".equals(seg.get(0));
+    }
+
     private File fileFor(Uri uri) throws FileNotFoundException {
         String name = uri.getLastPathSegment();
         if (name == null || name.contains("/") || name.contains("..")) throw new FileNotFoundException();
-        File f = new File(new File(getContext().getCacheDir(), "share"), name);
+        File f = new File(new File(getContext().getCacheDir(), isPhoto(uri) ? "photo" : "share"), name);
         if (!f.exists()) throw new FileNotFoundException();
         return f;
     }
@@ -31,6 +41,8 @@ public class ShareProvider extends ContentProvider {
 
     @Override
     public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+        if (isPhoto(uri) && mode != null && mode.contains("w"))
+            return ParcelFileDescriptor.open(fileFor(uri), ParcelFileDescriptor.parseMode(mode));
         return ParcelFileDescriptor.open(fileFor(uri), ParcelFileDescriptor.MODE_READ_ONLY);
     }
 
@@ -39,6 +51,7 @@ public class ShareProvider extends ContentProvider {
         String n = uri.getLastPathSegment();
         if (n != null && n.toLowerCase().endsWith(".kml")) return "application/vnd.google-earth.kml+xml";
         if (n != null && n.toLowerCase().endsWith(".dxf")) return "application/dxf";
+        if (n != null && n.toLowerCase().endsWith(".jpg")) return "image/jpeg";
         if (n != null && n.toLowerCase().endsWith(".apk")) return "application/vnd.android.package-archive";
         return "application/octet-stream";
     }
