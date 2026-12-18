@@ -111,6 +111,7 @@
     <hr>
     <button data-menu="gps" data-icon="gps">Saját hely (GPS) be/ki</button>
     <button data-menu="gpsavg" data-icon="gps">GPS pontátlagolás (pontosabb bemérés)…</button>
+    <button data-menu="photo-geo" data-icon="camera">Fotó helyadattal…</button>
     <button data-menu="photo" data-icon="photo">Légifotó aláfestés be/ki</button>
     <button data-menu="earth" data-icon="globe">Megnyitás Google Earth-ben</button>
     <button data-menu="gmaps" data-icon="pin">Megnyitás Google Térképen (műhold)</button>
@@ -149,6 +150,7 @@
 
 <div id="busy" hidden><div class="spinner"></div><div id="busyText">Betöltés…</div></div>
 <input type="file" id="fileInput" accept=".dwg,.dxf,.DWG,.DXF" hidden>
+<input type="file" id="photoInput" accept="image/*" capture="environment" hidden>
 
 <script type="module" src="js/app.js"></script>
 </body>

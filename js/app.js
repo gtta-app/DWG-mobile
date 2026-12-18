@@ -18,6 +18,7 @@ import { listRecent, putRecent, getRecentBytes, delRecent, clearRecentAll } from
 import { weatherUrl, weatherHtml } from './weather.js';
 import { KP_URL, SCALES_URL, ionoHtml } from './iono.js';
 import { GNSSNET, parseSourcetable, stationsFrom, parseMaintenance, distKm, bearing, trpcData, monitorStationsUrl, monitorIonoUrl, monitorIonoHtml, monitorStations } from './gnss.js';
+import { isJpeg, readExif, buildExif, replaceExif, photoName, stampImage } from './photo.js';
 import { CORRIGO, corrigoStations, corrigoNews, i95Html } from './corrigo.js';
 import { APP_VERSION, APP_VERSION_CODE, UPDATE_REPO, UPDATE_BRANCH } from './version.js';
 
@@ -336,7 +337,7 @@ async function webDeliver(bytes, name, mime, kind) {
   const canShare = !!(file && navigator.canShare && navigator.canShare({ files: [file] }));
   if (!canShare) { downloadBytes(bytes, name, mime); return true; }
   const r = await modal(kind === 'save' ? 'Mentés' : 'Fájl kész', `<p><b>${esc(name)}</b> (${(bytes.length / 1024).toLocaleString('hu-HU', { maximumFractionDigits: 0 })} kB)</p>
-    <p class="muted">${IS_IOS ? 'A megosztás lapon válaszd a <b>„Mentés a Fájlokba”</b> lehetőséget (vagy küldd el e-mailben, AirDrop-pal, Google Earth-be…).' : 'Válaszd ki, hova kerüljön a fájl.'}</p>`,
+    <p class="muted">${kind === 'photo' ? (IS_IOS ? 'A megosztás lapon válaszd a <b>„Kép mentése”</b> lehetőséget: így a Fotók alkalmazásban a térképen is a helyén lesz.' : 'Válaszd ki, hova kerüljön a kép.') : IS_IOS ? 'A megosztás lapon válaszd a <b>„Mentés a Fájlokba”</b> lehetőséget (vagy küldd el e-mailben, AirDrop-pal, Google Earth-be…).' : 'Válaszd ki, hova kerüljön a fájl.'}</p>`,
   [{ label: 'Mégse', value: null }, ...(IS_IOS ? [] : [{ label: 'Letöltés', value: 'dl' }]), { label: IS_IOS ? 'Mentés / megosztás' : 'Megosztás', value: 'share', primary: true }]);
   if (r === 'dl') { downloadBytes(bytes, name, mime); return true; }
   if (r !== 'share') return false;
@@ -2100,6 +2101,217 @@ $('#cmdGps').onclick = () => {
 };
 $('#cmdGpsAvg').onclick = () => showGpsAvg();
 
+// ---------------- Fénykép helyadattal ----------------
+// A kép EXIF-jébe a készítés helye kerül (GPS IFD), igény szerint a koordináták a képre is ráíródnak,
+// és a rajzba (EOV) fotópont kerülhet a FOTO rétegre.
+let photoFix = null;
+function startPhotoFix() {
+  const st = { best: null, last: null, n: 0, t0: Date.now(), subs: new Set(), stops: [] };
+  const push = (f) => {
+    if (!f || !Number.isFinite(f.lat) || !Number.isFinite(f.lon)) return;
+    const fx = { lat: f.lat, lon: f.lon, acc: f.acc || 999, alt: f.alt, heading: Number.isFinite(f.heading) ? f.heading : (Number.isFinite(f.bearing) && f.speed > 0.5 ? f.bearing : null), t: f.t || Date.now(), at: Date.now(), used: f.used, visible: f.visible, src: f.src || 'GPS' };
+    st.n++; st.last = fx;
+    // a legjobb, de legfeljebb 30 mp-es mérés számít (közben elmozdulhattunk)
+    if (!st.best || fx.acc <= st.best.acc || Date.now() - st.best.at > 30000) st.best = fx;
+    st.subs.forEach(fn => fn());
+  };
+  st.stop = () => { st.stops.forEach(fn => { try { fn(); } catch (_) {} }); st.stops = []; st.subs.clear(); };
+  // ha fut a GPS, annak méréseit figyeljük
+  let lastT = 0;
+  const poll = setInterval(() => {
+    const p = S.gps && S.gps.pos;
+    if (p && p.t !== lastT && !S.gps.stale) { lastT = p.t; push({ lat: p.lat, lon: p.lon, acc: p.acc, alt: p.alt, heading: p.heading, t: p.t, used: p.used, visible: p.visible }); }
+  }, 400);
+  st.stops.push(() => clearInterval(poll));
+  if (!S.gps) {
+    if (native && native.gpsStart) {
+      const own = (f) => push(f);
+      window.__native.onGps = own;
+      window.__native.onGpsError = (code) => { if (code === 'perm') { st.err = 'Nincs engedély a pontos helymeghatározáshoz.'; st.subs.forEach(fn => fn()); } };
+      native.gpsStart();
+      st.stops.push(() => { if (!S.gps) native.gpsStop(); if (window.__native.onGps === own) window.__native.onGps = null; });
+    } else if (navigator.geolocation) {
+      const id = navigator.geolocation.watchPosition((pos) => {
+        const c = pos.coords;
+        push({ lat: c.latitude, lon: c.longitude, acc: c.accuracy, alt: c.altitude, heading: c.heading, speed: c.speed, t: pos.timestamp });
+      }, (err) => { if (err.code === 1) { st.err = 'Nincs engedély a helymeghatározáshoz.'; st.subs.forEach(fn => fn()); } }, { enableHighAccuracy: true, maximumAge: 0, timeout: 60000 });
+      st.stops.push(() => navigator.geolocation.clearWatch(id));
+    } else st.err = 'Ezen az eszközön nincs helymeghatározás.';
+  }
+  // 5 perc után mindenképp leáll (akkumulátor)
+  const tmo = setTimeout(() => st.stop(), 5 * 60000);
+  st.stops.push(() => clearTimeout(tmo));
+  return st;
+}
+/** A kép helye: friss átlagolt pont, ha az élő méréshez közel van; különben a legjobb élő mérés. */
+function photoPickFix(st) {
+  const live = st && st.best;
+  const avg = S.gpsAvgLast && Date.now() - S.gpsAvgLast.t < 2 * 60000 ? S.gpsAvgLast : null;
+  if (avg) {
+    const a = { lat: avg.lat, lon: avg.lon, alt: avg.alt, acc: Math.max(avg.spread || 0, 0.3), t: avg.t, src: `GPS átlag (${avg.n} mérés)` };
+    if (!live || distKm(live.lat, live.lon, a.lat, a.lon) * 1000 <= Math.max(10, 2 * live.acc)) return a;
+  }
+  return live;
+}
+
+function takeGeoPhoto() {
+  if (photoFix) photoFix.stop();
+  photoFix = startPhotoFix();
+  if (native && native.takePhoto) {
+    busy('Kamera…');
+    window.__native.onPhoto = async (token, msg) => {
+      busy(null);
+      if (!token) {
+        photoFix.stop(); photoFix = null;
+        if (msg) modal('Fotó', `<p>${esc(msg)}</p>`, [{ label: 'OK', value: 1 }]);
+        return;
+      }
+      try {
+        const r = await fetch('/__file/' + encodeURIComponent(token));
+        showPhotoSheet(new Uint8Array(await r.arrayBuffer()));
+      } catch (e) { modal('Fotó', `<p>A kép nem olvasható: ${esc(e.message || e)}</p>`, [{ label: 'OK', value: 1 }]); }
+    };
+    native.takePhoto();
+    setTimeout(() => busy(null), 1500);
+    return;
+  }
+  const inp = $('#photoInput');
+  inp.value = '';
+  inp.onchange = async () => {
+    const f = inp.files && inp.files[0];
+    if (!f) return;
+    showPhotoSheet(new Uint8Array(await f.arrayBuffer()), f.type);
+  };
+  inp.click();
+}
+
+function photoLines(fix, note) {
+  const d = new Date();
+  const L = [d.toLocaleString('hu-HU')];
+  if (fix) {
+    const [E, N] = wgsToEov(fix.lon, fix.lat);
+    if (E > 380000 && E < 980000 && N > 30000 && N < 380000) L.push(`EOV Y ${E.toFixed(2)}  X ${N.toFixed(2)}`);
+    L.push(`WGS84 ${fix.lat.toFixed(7)}, ${fix.lon.toFixed(7)}`);
+    L.push(`±${fix.acc < 10 ? fix.acc.toFixed(1) : Math.round(fix.acc)} m · ${fix.src || 'GPS'}${Number.isFinite(fix.alt) ? ` · h ${fix.alt.toFixed(1)} m` : ''}`);
+  } else L.push('Helyadat nélkül');
+  if (note) L.push(note);
+  if (S.dw && S.file && S.file.name) L.push(S.file.name);
+  return L;
+}
+
+async function makeGeoJpeg(bytes, fix, note, stamp) {
+  const ex = isJpeg(bytes) ? readExif(bytes) : { orientation: 1 };
+  let jpeg = bytes, orientation = ex.orientation || 1;
+  if (stamp || !isJpeg(bytes)) { jpeg = await stampImage(new Blob([bytes]), stamp ? photoLines(fix, note) : null); orientation = 1; }
+  let desc = '';
+  if (fix) {
+    const [E, N] = wgsToEov(fix.lon, fix.lat);
+    desc = `EOV Y=${E.toFixed(2)} X=${N.toFixed(2)} WGS84 ${fix.lat.toFixed(7)},${fix.lon.toFixed(7)} +-${fix.acc.toFixed(1)} m`;
+  }
+  if (note) desc = desc ? desc + ' | ' + note : note;
+  const app1 = buildExif(fix, { orientation, make: ex.make, model: ex.model, dateTimeOriginal: ex.dateTimeOriginal, description: desc });
+  return replaceExif(jpeg, app1);
+}
+
+function showPhotoSheet(bytes, mime) {
+  const url = URL.createObjectURL(new Blob([bytes], { type: mime || 'image/jpeg' }));
+  const canPoint = !!(S.dw && drawingIsEov());
+  const stampDef = S.settings.photoStamp !== false;
+  const pointDef = canPoint && S.settings.photoPoint !== false;
+  const t0 = Date.now();
+  const st = photoFix;
+  openSheet('Fotó helyadattal', `
+    <img id="phImg" src="${url}" style="width:100%;max-height:38vh;object-fit:contain;border-radius:8px;background:#000">
+    <div id="phLoc" class="iono-now mid" style="margin-top:8px"></div>
+    <div class="row"><label>Megjegyzés</label><input id="phNote" placeholder="pl. akna 12, oszlop, sérülés…" value=""></div>
+    <label class="layer"><input type="checkbox" id="phStamp" ${stampDef ? 'checked' : ''}> <span class="nm">Koordináták és dátum ráírása a képre</span></label>
+    <label class="layer" ${canPoint ? '' : 'hidden'}><input type="checkbox" id="phPoint" ${pointDef ? 'checked' : ''}> <span class="nm">Fotópont a rajzba (FOTO réteg, a kép nevével)</span></label>
+    <div class="btnrow">
+      <button class="primary" id="phSave" data-icon="save">${native ? 'Mentés a Galériába' : 'Mentés'}</button>
+      <button id="phShare">Megosztás</button>
+      <button id="phNew" data-icon="camera">Új fotó</button>
+    </div>
+    <p class="muted" style="font-size:12px">A hely a kép adatai (EXIF GPS) közé kerül, így a Galéria, a Google Fotók, a Google Earth és a térképes programok a helyén mutatják. ${native ? 'A képek a Képek / DWG Mobile mappába kerülnek.' : ''}</p>`, (body) => {
+    const loc = body.querySelector('#phLoc');
+    let final = null;
+    const render = () => {
+      if (!loc.isConnected) return;
+      const fix = photoPickFix(st);
+      const secs = Math.round((Date.now() - t0) / 1000);
+      if (st && st.err && !fix) { loc.className = 'iono-now bad'; loc.innerHTML = `<div><b>Nincs helyadat</b><br><span>${esc(st.err)}</span></div>`; return; }
+      if (!fix) { loc.className = 'iono-now mid'; loc.innerHTML = `<div><b>Helymeghatározás… ${secs} mp</b><br><span>Maradj a fotó helyén, szabad ég alatt.</span></div>`; return; }
+      const [E, N] = wgsToEov(fix.lon, fix.lat);
+      const good = fix.acc <= 5;
+      loc.className = 'iono-now ' + (good ? 'ok' : fix.acc <= 15 ? 'mid' : 'warn');
+      loc.innerHTML = `<div class="iono-kp">±${fix.acc < 10 ? fix.acc.toFixed(1) : Math.round(fix.acc)} m</div><div><b>EOV ${E.toFixed(2)}, ${N.toFixed(2)}</b><br><span>${fix.lat.toFixed(7)}, ${fix.lon.toFixed(7)} · ${esc(fix.src || 'GPS')}${fix.used != null ? ` · ${fix.used} műhold` : ''}${!final && st && !good && secs < 30 ? ' · pontosítás…' : ''}</span></div>`;
+    };
+    if (st) st.subs.add(render);
+    const tick = setInterval(() => {
+      if (!loc.isConnected || $('#sheet').hidden || S.sheetName !== 'Fotó helyadattal') {
+        // a lap bezárult: a helymeghatározás leáll (akkumulátorkímélés)
+        clearInterval(tick); URL.revokeObjectURL(url);
+        if (st && photoFix === st) { st.stop(); photoFix = null; }
+        return;
+      }
+      render();
+    }, 1000);
+    render();
+    const result = async () => {
+      const fix = photoPickFix(st);
+      if (!fix && !(await confirmBox('Fotó', 'Még nincs helyadat. Mented hely nélkül?', 'Mentés hely nélkül'))) return null;
+      final = fix;
+      const note = body.querySelector('#phNote').value.trim();
+      const stamp = body.querySelector('#phStamp').checked;
+      S.settings.photoStamp = stamp;
+      busy('Kép készítése…'); await nextFrame();
+      try {
+        const out = await makeGeoJpeg(bytes, fix, note, stamp);
+        const name = photoName(new Date());
+        // fotópont a rajzba
+        const pt = body.querySelector('#phPoint');
+        if (canPoint && pt && pt.checked && fix) {
+          S.settings.photoPoint = true;
+          const [x, y] = geo.fromWgs(fix.lon, fix.lat);
+          const dw = S.dw, prev = dw.currentLayer;
+          const op = beginOp([]);
+          dw.ensureLayer('FOTO', 6);
+          dw.currentLayer = 'FOTO';
+          const e1 = dw.makePoint(x, y);
+          const e2 = dw.makeText(x + defaultTextHeight() * 0.6, y + defaultTextHeight() * 0.3, defaultTextHeight(), name.replace(/\.jpg$/, '') + (note ? ' ' + note : ''), 0);
+          dw.currentLayer = prev;
+          R.update([e1, e2]); commitOp(op, [e1, e2]); R.render();
+        } else if (canPoint && pt) S.settings.photoPoint = pt.checked;
+        saveSettings();
+        busy(null);
+        return { out, name };
+      } catch (e) { busy(null); modal('Fotó', `<p>A kép nem készíthető el: ${esc(e.message || e)}</p>`, [{ label: 'OK', value: 1 }]); return null; }
+    };
+    let made = null;
+    const ensure = async () => { if (!made) made = await result(); return made; };
+    body.querySelector('#phSave').onclick = async () => {
+      const r = await ensure(); if (!r) return;
+      if (native && native.savePhotoCommit) {
+        S.pendingSave = null;
+        busy('Mentés…');
+        native.saveBegin();
+        const CH = 3 * 256 * 1024;
+        for (let i = 0; i < r.out.length; i += CH) native.saveChunk(b64FromBytes(r.out.subarray(i, i + CH)));
+        native.savePhotoCommit(r.name);
+      } else await webDeliver(r.out, r.name, 'image/jpeg', 'photo');
+    };
+    body.querySelector('#phShare').onclick = async () => {
+      const r = await ensure(); if (!r) return;
+      shareBytes(r.out, r.name, 'image/jpeg', 'send');
+    };
+    body.querySelector('#phNew').onclick = () => { URL.revokeObjectURL(url); takeGeoPhoto(); };
+  });
+}
+window.__native.onPhotoSaved = (ok, msg) => {
+  busy(null);
+  if (ok) toast('Mentve: ' + msg, 3500);
+  else modal('Fotó mentése', `<p>${esc(msg || 'Ismeretlen hiba')}</p>`, [{ label: 'OK', value: 1 }]);
+};
+
 // ---------------- helyhez kötött adatok: időjárás, GNSSnet ----------------
 /** A lekérdezés helye: GPS pozíció, ha be van kapcsolva, különben a nézet közepe. */
 function placeWgs() {
@@ -2679,6 +2891,7 @@ $('#drawer').addEventListener('click', async (e) => {
     case 'crs': showCrs(); break;
     case 'gps': gpsToggle(); break;
     case 'gpsavg': showGpsAvg(); break;
+    case 'photo-geo': takeGeoPhoto(); break;
     case 'update': checkUpdate(false); break;
   }
 });
